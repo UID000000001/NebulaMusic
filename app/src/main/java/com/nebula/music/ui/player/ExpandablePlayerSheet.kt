@@ -40,7 +40,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
@@ -711,7 +711,7 @@ fun ExpandablePlayerSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    Icons.Rounded.QueueMusic,
+                                    Icons.AutoMirrored.Rounded.QueueMusic,
                                     contentDescription = "播放列表",
                                     tint = Color.White.copy(alpha = 0.8f),
                                     modifier = Modifier.size(24.dp),
