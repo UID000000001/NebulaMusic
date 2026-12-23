@@ -2,6 +2,8 @@
 
 一款纯原生 **Kotlin + Jetpack Compose + AGSL Shader + Media3** 打造的高技术力炫技向 Android 音乐播放器，**内置 `weapi` / `eapi` 加密协议直连网易云音乐**（无需自建后端中转服务器，安装即用）。
 
+> **直接下载安装包（Android 8.0+，已签名，2.5 MB）**：[**点击下载 `NebulaMusic-v1.0.0-release.apk`**](https://github.com/UID000000001/NebulaMusic/raw/main/release/NebulaMusic-v1.0.0-release.apk)
+
 ---
 
 ## 核心技术与炫技亮点
