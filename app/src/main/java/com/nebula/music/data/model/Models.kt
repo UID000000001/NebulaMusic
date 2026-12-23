@@ -40,6 +40,11 @@ data class UserProfile(
     val vipType: Int = 0,
 )
 
+/** Official NetEase chorus climax time window in milliseconds. */
+data class ChorusRange(val startMs: Long, val endMs: Long) {
+    fun contains(posMs: Long): Boolean = posMs in startMs..endMs
+}
+
 data class LyricWord(val startMs: Long, val durationMs: Long, val text: String)
 
 data class LyricLine(
@@ -48,6 +53,7 @@ data class LyricLine(
     val text: String,
     val words: List<LyricWord>,
     val translation: String? = null,
+    val romanization: String? = null,
     /** true when word timing came from the real yrc, false when synthesized. */
     val hasRealWordTiming: Boolean = false,
 ) {
@@ -55,5 +61,8 @@ data class LyricLine(
 }
 
 data class Lyrics(val lines: List<LyricLine>, val isWordLevel: Boolean) {
+    val hasTranslation: Boolean get() = lines.any { !it.translation.isNullOrBlank() }
+    val hasRomanization: Boolean get() = lines.any { !it.romanization.isNullOrBlank() }
+
     companion object { val EMPTY = Lyrics(emptyList(), false) }
 }

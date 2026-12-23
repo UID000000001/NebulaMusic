@@ -73,12 +73,48 @@ import kotlin.math.min
 private data class JumpEvent(val id: Int, val index: Int, val deltaPx: Float, val atNanos: Long)
 
 /**
+ * Resolves secondary lyric text lines according to user preference:
+ *  0: Translation, 1: Romanization, 2: Both, 3: Original only.
+ */
+fun LyricLine.secondaryLines(subMode: Int): List<String> = buildList {
+    when (subMode) {
+        0 -> translation?.takeIf { it.isNotBlank() }?.let(::add)
+        1 -> romanization?.takeIf { it.isNotBlank() }?.let(::add)
+        2 -> {
+            romanization?.takeIf { it.isNotBlank() }?.let(::add)
+            translation?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        else -> Unit
+    }
+}
+
+/** Number of characters (fractional) sung so far in this line. */
+fun sungChars(line: LyricLine, pos: Long): Float {
+    var acc = 0f
+    for (w in line.words) {
+        val len = w.text.length
+        when {
+            pos >= w.startMs + w.durationMs -> acc += len
+            pos >= w.startMs -> return acc + len * ((pos - w.startMs).toFloat() / w.durationMs.coerceAtLeast(1))
+            else -> return acc
+        }
+    }
+    return acc
+}
+
+/** Normalized 0..1 progress through the currently sung lyric line. */
+fun lineProgress(line: LyricLine, pos: Long): Float {
+    val total = line.text.length.coerceAtLeast(1)
+    return (sungChars(line, pos) / total).coerceIn(0f, 1f)
+}
+
+/**
  * Apple-Music-like lyrics:
  *  - lines spring into place one after another (staggered wave), not a rigid scroll
  *  - depth-of-field: lines blur/scale/dim with distance from the active line (RenderEffect blur)
  *  - active line fills word-by-word with a soft gradient edge, synced per frame
  *  - breathing "…" dots during long instrumental gaps
- *  - drag to browse freely (auto-follow resumes after 3s), tap a line to seek
+ *  - supports Translation / Romanization / Both / Original-only + live lyric time offset
  */
 @Composable
 fun LyricsView(
@@ -88,6 +124,9 @@ fun LyricsView(
     accent: Color,
     modifier: Modifier = Modifier,
     fontSize: Int = 30,
+    subMode: Int = 0,
+    offsetMs: Long = 0L,
+    inChorus: Boolean = false,
 ) {
     if (lyrics.lines.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
@@ -102,6 +141,9 @@ fun LyricsView(
     var userScrollUntil by remember { mutableLongStateOf(0L) }
     val frame = remember { mutableLongStateOf(0L) }
     val pos by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+
+    val adjustedPos: () -> Long = { (pos() + curOffset).coerceAtLeast(0L) }
 
     BoxWithConstraints(
         modifier.pointerInput(Unit) {
@@ -116,11 +158,10 @@ fun LyricsView(
         val topPad = with(density) { anchorPx.toDp() }
         val bottomPad = with(density) { (constraints.maxHeight * 0.65f).toDp() }
 
-        // per-frame clock: drives word fill + detects active-line changes
         LaunchedEffect(lyrics) {
             while (true) withFrameNanos { now ->
                 frame.longValue = now
-                val p = pos()
+                val p = adjustedPos()
                 var idx = lines.indexOfLast { it.startMs <= p + 120 }
                 if (idx < 0) idx = 0
                 if (idx != current) {
@@ -132,7 +173,6 @@ fun LyricsView(
                 }
             }
         }
-        // apply jump instantly; each line then springs from its old position (stagger = wave)
         LaunchedEffect(jump.id) {
             if (jump.id > 0) {
                 if (abs(jump.deltaPx) < 1f || listState.layoutInfo.visibleItemsInfo.none { it.index == jump.index }) {
@@ -141,7 +181,6 @@ fun LyricsView(
             }
         }
         LaunchedEffect(Unit) {
-            // resume following after user browsing
             while (true) {
                 delay(500)
                 if (userScrollUntil != 0L && System.nanoTime() > userScrollUntil && !listState.isScrollInProgress) {
@@ -167,11 +206,13 @@ fun LyricsView(
                     jump = jump,
                     browsing = browsing,
                     frame = { frame.longValue },
-                    position = pos,
+                    position = adjustedPos,
                     gapStart = if (hasGap) prevEnd else null,
                     accent = accent,
                     fontSize = fontSize,
-                    onClick = { onSeek(line.startMs); userScrollUntil = 0L },
+                    subMode = subMode,
+                    inChorus = inChorus,
+                    onClick = { onSeek((line.startMs - curOffset).coerceAtLeast(0L)); userScrollUntil = 0L },
                 )
             }
         }
@@ -190,6 +231,8 @@ private fun LyricLineItem(
     gapStart: Long?,
     accent: Color,
     fontSize: Int,
+    subMode: Int,
+    inChorus: Boolean,
     onClick: () -> Unit,
 ) {
     val distance = if (current < 0) 3 else abs(index - current)
@@ -206,7 +249,11 @@ private fun LyricLineItem(
 
     val blurTarget = if (browsing || isActive) 0f else min(distance.toFloat(), 4f) * 1.6f
     val blurAnim by animateFloatAsState(blurTarget, tween(500), label = "blur")
-    val scaleAnim by animateFloatAsState(if (isActive) 1f else 0.94f, spring(0.7f, Spring.StiffnessLow), label = "scale")
+    val scaleAnim by animateFloatAsState(
+        if (isActive) (if (inChorus) 1.03f else 1f) else 0.94f,
+        spring(0.7f, Spring.StiffnessLow),
+        label = "scale",
+    )
     val alphaAnim by animateFloatAsState(
         when { isActive -> 1f; browsing -> 0.6f; else -> (0.55f - distance * 0.07f).coerceAtLeast(0.18f) },
         tween(400), label = "alpha",
@@ -237,7 +284,7 @@ private fun LyricLineItem(
                 lineHeight = (fontSize * 1.25).sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
-                shadow = if (isActive) Shadow(accent.copy(alpha = 0.55f), Offset.Zero, 28f) else null,
+                shadow = if (isActive) Shadow(accent.copy(alpha = if (inChorus) 0.85f else 0.55f), Offset.Zero, if (inChorus) 38f else 28f) else null,
             ),
             modifier = Modifier.drawWithContent {
                 val l = layout
@@ -249,9 +296,7 @@ private fun LyricLineItem(
                 val chars = sungChars(line, position())
                 val bounds = Rect(Offset.Zero, size)
                 drawIntoCanvas { c ->
-                    // dim base
                     c.saveLayer(bounds, Paint().apply { alpha = 0.32f }); drawContent(); c.restore()
-                    // bright pass masked to the sung region with a soft feathered edge
                     c.saveLayer(bounds, Paint())
                     drawContent()
                     val fade = 22.dp.toPx()
@@ -282,31 +327,17 @@ private fun LyricLineItem(
                 }
             },
         )
-        val tr = line.translation
-        if (!tr.isNullOrBlank()) {
+        val subs = line.secondaryLines(subMode)
+        subs.forEachIndexed { subIdx, subText ->
             Text(
-                tr,
-                color = Color.White.copy(alpha = if (isActive) 0.75f else 0.5f),
-                fontSize = (fontSize * 0.55).sp,
+                subText,
+                color = if (subMode == 2 && subIdx == 0) accent.copy(alpha = if (isActive) 0.85f else 0.50f) else Color.White.copy(alpha = if (isActive) 0.78f else 0.50f),
+                fontSize = (fontSize * (if (subMode == 2 && subIdx == 0) 0.46 else 0.54)).sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
-}
-
-/** Number of characters (fractional) sung so far in this line. */
-private fun sungChars(line: LyricLine, pos: Long): Float {
-    var acc = 0f
-    for (w in line.words) {
-        val len = w.text.length
-        when {
-            pos >= w.startMs + w.durationMs -> acc += len
-            pos >= w.startMs -> return acc + len * ((pos - w.startMs).toFloat() / w.durationMs.coerceAtLeast(1))
-            else -> return acc
-        }
-    }
-    return acc
 }
 
 @Composable

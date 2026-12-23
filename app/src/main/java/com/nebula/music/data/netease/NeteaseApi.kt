@@ -3,6 +3,7 @@ package com.nebula.music.data.netease
 import com.nebula.music.data.lyrics.LyricParser
 import com.nebula.music.data.model.Album
 import com.nebula.music.data.model.Artist
+import com.nebula.music.data.model.ChorusRange
 import com.nebula.music.data.model.Lyrics
 import com.nebula.music.data.model.Playlist
 import com.nebula.music.data.model.Song
@@ -253,13 +254,35 @@ class NeteaseApi(private val cookies: CookieStore) {
                 listOf("tv", "lv", "rv", "kv", "yv", "ytv", "yrv").forEach { put(it, 0) }
             })
         }.getOrElse {
-            weapi("/song/lyric?lv=-1&kv=-1&tv=-1", data { put("id", id); put("lv", -1); put("kv", -1); put("tv", -1) })
+            weapi("/song/lyric?lv=-1&kv=-1&tv=-1&rv=-1", data { put("id", id); put("lv", -1); put("kv", -1); put("tv", -1); put("rv", -1) })
         }
+        val yrc = r.o("yrc").str("lyric")
         return LyricParser.parse(
             lrc = r.o("lrc").str("lyric"),
-            yrc = r.o("yrc").str("lyric"),
-            translation = r.o("tlyric").str("lyric"),
+            yrc = yrc,
+            translation = if (!yrc.isNullOrBlank()) r.o("ytlrc").str("lyric") ?: r.o("tlyric").str("lyric") else r.o("tlyric").str("lyric"),
+            romanization = if (!yrc.isNullOrBlank()) r.o("yromalrc").str("lyric") ?: r.o("romalrc").str("lyric") else r.o("romalrc").str("lyric"),
         )
+    }
+
+    /** Official NetEase chorus climax intervals (ms) for seekbar markers & chorus overdrive FX. */
+    suspend fun songChorus(id: Long): List<ChorusRange> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("https://music.163.com/api/song/chorus?ids=%5B$id%5D")
+            .get()
+            .header("User-Agent", WEB_UA)
+            .header("Referer", "https://music.163.com")
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).obj() }.getOrNull()
+                ?: return@withContext emptyList()
+            val arr = (obj.a("chorus") ?: obj.a("data")).objects()
+            arr.mapNotNull { item ->
+                val s = item.long("startTime", -1L)
+                val e = item.long("endTime", -1L)
+                if (s >= 0L && e > s) ChorusRange(s, e) else null
+            }.sortedBy { it.startMs }
+        }
     }
 
     // ───────────────────────── Parsing ─────────────────────────

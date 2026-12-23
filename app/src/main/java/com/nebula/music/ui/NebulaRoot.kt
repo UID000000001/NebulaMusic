@@ -61,11 +61,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nebula.music.NebulaApp
+import com.nebula.music.data.model.ChorusRange
 import com.nebula.music.data.model.Playlist
 import com.nebula.music.ui.auth.LoginSheet
 import com.nebula.music.ui.fx.FluidBackground
 import com.nebula.music.ui.fx.glass
 import com.nebula.music.ui.fx.rememberSpectrumState
+import com.nebula.music.ui.fx.rememberTilt
 import com.nebula.music.ui.player.ExpandablePlayerSheet
 import com.nebula.music.ui.screens.DiscoverScreen
 import com.nebula.music.ui.screens.LibraryScreen
@@ -82,8 +84,43 @@ import kotlinx.coroutines.launch
 fun NebulaRoot(app: NebulaApp) {
     val scope = rememberCoroutineScope()
     val playerState by app.player.state.collectAsState()
+    val fxIntensity by app.settings.fxIntensityFlow.collectAsState()
+    val chorusOverdrive by app.settings.chorusOverdriveFlow.collectAsState()
+
+    val songId = playerState.song?.id
+    var chorusRanges by remember(songId) { mutableStateOf<List<ChorusRange>>(emptyList()) }
+    var inChorus by remember(songId) { mutableStateOf(false) }
+
+    // Fetch official NetEase chorus ranges for the active track
+    LaunchedEffect(songId) {
+        chorusRanges = emptyList()
+        inChorus = false
+        if (songId != null) {
+            runCatching { app.api.songChorus(songId) }.onSuccess { chorusRanges = it }
+        }
+    }
+
+    // Track whether live playback is inside a Chorus Climax window
+    LaunchedEffect(chorusRanges, playerState.isPlaying) {
+        if (chorusRanges.isEmpty()) {
+            inChorus = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val pos = app.player.positionMs
+            val nowChorus = chorusRanges.any { it.contains(pos) }
+            if (nowChorus != inChorus) inChorus = nowChorus
+            delay(250)
+        }
+    }
+
     val artColors = rememberArtColors(playerState.song?.cover)
-    val spectrum = rememberSpectrumState(playing = playerState.isPlaying)
+    val spectrum = rememberSpectrumState(
+        playing = playerState.isPlaying,
+        intensity = fxIntensity,
+        inChorus = chorusOverdrive && inChorus,
+    )
+    val tilt = rememberTilt(enabled = true)
 
     var currentTab by remember { mutableIntStateOf(0) }
     var activePlaylist by remember { mutableStateOf<Playlist?>(null) }
@@ -110,7 +147,7 @@ fun NebulaRoot(app: NebulaApp) {
     NebulaTheme(accent = artColors.accent) {
         CompositionLocalProvider(LocalArtColors provides artColors) {
             Box(Modifier.fillMaxSize().background(Color(0xFF07060C))) {
-                // Ambient Living AGSL Shader across the whole app
+                // Ambient Living AGSL Shader across the shell
                 FluidBackground(
                     colors = artColors.gradient,
                     speed = 0.45f,
@@ -119,7 +156,7 @@ fun NebulaRoot(app: NebulaApp) {
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Main Content Layer (Slightly scales back in 3D depth as Full Player expands!)
+                // Main Content Layer (Scales back in 3D depth as Full Player expands)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -183,20 +220,23 @@ fun NebulaRoot(app: NebulaApp) {
                     }
                 }
 
-                // Morphing MiniPlayer <-> Full-Screen Now Playing Sheet
+                // Morphing MiniPlayer <-> Full-Screen Director Now Playing Sheet
                 if (hasMiniPlayer) {
                     ExpandablePlayerSheet(
                         app = app,
                         playerState = playerState,
+                        chorusRanges = chorusRanges,
+                        inChorus = inChorus,
                         artColors = artColors,
                         spectrum = spectrum,
+                        tilt = tilt,
                         bottomNavClearance = 78.dp,
                         expansion = playerExpansion,
                         onExpansionChanged = { expansionProgress = it },
                     )
                 }
 
-                // Floating Frosted-Glass Capsule Bottom Navigation Bar (glides away when player expands)
+                // Floating Frosted-Glass Capsule Bottom Navigation Bar
                 FloatingGlassNavBar(
                     currentTab = currentTab,
                     accent = artColors.accent,

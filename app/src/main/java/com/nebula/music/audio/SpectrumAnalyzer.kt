@@ -15,11 +15,15 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Real-time spectrum analyser fed straight from ExoPlayer's PCM pipeline (TeeAudioProcessor),
- * so no RECORD_AUDIO / Visualizer permission is needed.
+ * Real-time 3-channel spectrum & transient analyser fed straight from ExoPlayer's PCM pipeline
+ * (TeeAudioProcessor), requiring ZERO microphone / RECORD_AUDIO permission.
  *
  *  PCM → mono → Hann window → radix-2 FFT (2048) → 64 log-spaced bands (dB, normalized)
- *  + bass energy + simple spectral-flux beat detector.
+ *  + Separated 3-Band Dynamics:
+ *     - bass   (40–180 Hz)   + kickCount  (low-end drum transient detector)
+ *     - vocal  (250–3200 Hz)              (mid-range vocal presence envelope)
+ *     - treble (4000–16000 Hz) + sparkCount (high-hat / shimmer transient detector)
+ *     - energy + beatCount                (full-spectrum spectral-flux beat detector)
  */
 object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
     const val FFT_SIZE = 2048
@@ -29,9 +33,13 @@ object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
     @Volatile var bands: FloatArray = FloatArray(BANDS); private set
     @Volatile var waveform: FloatArray = FloatArray(256); private set
     @Volatile var bass: Float = 0f; private set
+    @Volatile var vocal: Float = 0f; private set
+    @Volatile var treble: Float = 0f; private set
     @Volatile var energy: Float = 0f; private set
-    /** Monotonic counter incremented on every detected beat. */
+    /** Monotonic counters incremented on full beat, low kick, and high sparkle transients. */
     @Volatile var beatCount: Long = 0; private set
+    @Volatile var kickCount: Long = 0; private set
+    @Volatile var sparkCount: Long = 0; private set
     @Volatile var lastUpdateNanos: Long = 0; private set
 
     private var sampleRate = 44100
@@ -58,7 +66,11 @@ object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
     private var bandEdges = computeEdges(44100)
     private val prevMag = FloatArray(BANDS)
     private var fluxAvg = 0f
+    private var bassFluxAvg = 0f
+    private var trebleFluxAvg = 0f
     private var lastBeatNanos = 0L
+    private var lastKickNanos = 0L
+    private var lastSparkNanos = 0L
 
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         sampleRate = sampleRateHz
@@ -127,7 +139,13 @@ object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
 
         val out = FloatArray(BANDS)
         var flux = 0f
+        var bassFlux = 0f
+        var trebleFlux = 0f
         var total = 0f
+        var bassAcc = 0f
+        var vocalAcc = 0f
+        var trebleAcc = 0f
+
         for (b in 0 until BANDS) {
             val lo = bandEdges[b]; val hi = max(lo + 1, bandEdges[b + 1])
             var peak = 0.0
@@ -141,13 +159,24 @@ object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
             val v = (((db + 72) / 66).toFloat() * tilt).coerceIn(0f, 1f)
             out[b] = v
             val d = v - prevMag[b]
-            if (d > 0) flux += d
+            if (d > 0) {
+                flux += d
+                if (b < 14) bassFlux += d
+                if (b >= 42) trebleFlux += d
+            }
             prevMag[b] = v
             total += v
+            when {
+                b < 14 -> bassAcc += v        // ~40..180 Hz (kick & sub)
+                b in 18..43 -> vocalAcc += v  // ~250..3200 Hz (vocal & melody core)
+                b >= 46 -> trebleAcc += v     // ~4000..16000 Hz (hi-hats & air)
+            }
         }
         bands = out
-        bass = (out[0] + out[1] + out[2] + out[3] + out[4] + out[5]) / 6f
-        energy = total / BANDS
+        bass = (bassAcc / 14f).coerceIn(0f, 1f)
+        vocal = (vocalAcc / 26f).coerceIn(0f, 1f)
+        treble = (trebleAcc / 18f).coerceIn(0f, 1f)
+        energy = (total / BANDS).coerceIn(0f, 1f)
 
         val wf = FloatArray(256)
         for (i in 0 until 256) wf[i] = ring[(ringPos + i * (FFT_SIZE / 256)) % FFT_SIZE]
@@ -155,9 +184,19 @@ object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
 
         val now = System.nanoTime()
         fluxAvg = fluxAvg * 0.92f + flux * 0.08f
-        if (flux > fluxAvg * 1.6f && flux > 1.2f && now - lastBeatNanos > 220_000_000L) {
+        if (flux > fluxAvg * 1.55f && flux > 1.15f && now - lastBeatNanos > 210_000_000L) {
             beatCount++
             lastBeatNanos = now
+        }
+        bassFluxAvg = bassFluxAvg * 0.90f + bassFlux * 0.10f
+        if (bassFlux > bassFluxAvg * 1.65f && bassFlux > 0.35f && now - lastKickNanos > 230_000_000L) {
+            kickCount++
+            lastKickNanos = now
+        }
+        trebleFluxAvg = trebleFluxAvg * 0.90f + trebleFlux * 0.10f
+        if (trebleFlux > trebleFluxAvg * 1.70f && trebleFlux > 0.40f && now - lastSparkNanos > 160_000_000L) {
+            sparkCount++
+            lastSparkNanos = now
         }
         lastUpdateNanos = now
     }

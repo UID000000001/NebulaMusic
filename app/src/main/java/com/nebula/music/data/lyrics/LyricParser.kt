@@ -6,20 +6,35 @@ import com.nebula.music.data.model.Lyrics
 
 /**
  * Parses NetEase lyrics:
- *  - yrc  : "[start,dur](wStart,wDur,0)word(wStart,wDur,0)word..."  → real per-word karaoke timing
- *  - lrc  : "[mm:ss.xx]text"                                       → per-word timing synthesized
- *  - tlyric: translated lrc, merged by timestamp
+ *  - yrc      : "[start,dur](wStart,wDur,0)word..."  → real per-word karaoke timing
+ *  - lrc      : "[mm:ss.xx]text"                     → per-word timing synthesized
+ *  - tlyric   : translated lrc, merged by timestamp
+ *  - romalrc  : romanized / kana pronunciation lrc, merged by timestamp
  */
 object LyricParser {
     private val lrcTag = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
     private val yrcLine = Regex("""^\[(\d+),(\d+)](.*)$""")
     private val yrcWord = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
 
-    fun parse(lrc: String?, yrc: String?, translation: String?): Lyrics {
+    fun parse(
+        lrc: String?,
+        yrc: String?,
+        translation: String?,
+        romanization: String? = null,
+    ): Lyrics {
         val trans = parseLrc(translation).associate { it.first to it.second }
+        val roma = parseLrc(romanization).associate { it.first to it.second }
         val yrcLines = parseYrc(yrc)
         if (yrcLines.isNotEmpty()) {
-            return Lyrics(yrcLines.map { it.copy(translation = findTranslation(trans, it.startMs)) }, isWordLevel = true)
+            return Lyrics(
+                yrcLines.map {
+                    it.copy(
+                        translation = findTrack(trans, it.startMs),
+                        romanization = findTrack(roma, it.startMs),
+                    )
+                },
+                isWordLevel = true,
+            )
         }
         val raw = parseLrc(lrc).filter { it.second.isNotBlank() }
         if (raw.isEmpty()) return Lyrics.EMPTY
@@ -31,16 +46,18 @@ object LyricParser {
                 durationMs = dur,
                 text = text,
                 words = synthesizeWords(text, start, dur),
-                translation = findTranslation(trans, start),
+                translation = findTrack(trans, start),
+                romanization = findTrack(roma, start),
             )
         }
         return Lyrics(lines, isWordLevel = false)
     }
 
-    private fun findTranslation(map: Map<Long, String>, start: Long): String? {
+    private fun findTrack(map: Map<Long, String>, start: Long): String? {
+        if (map.isEmpty()) return null
         map[start]?.let { return it.takeIf(String::isNotBlank) }
-        // tolerate tiny drifts between lrc and tlyric stamps
-        return map.entries.firstOrNull { kotlin.math.abs(it.key - start) < 120 }?.value?.takeIf(String::isNotBlank)
+        // tolerate tiny timestamp drifts between lrc, tlyric and romalrc
+        return map.entries.firstOrNull { kotlin.math.abs(it.key - start) < 160 }?.value?.takeIf(String::isNotBlank)
     }
 
     fun parseLrc(text: String?): List<Pair<Long, String>> {
