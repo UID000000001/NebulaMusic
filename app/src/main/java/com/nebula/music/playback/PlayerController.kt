@@ -149,11 +149,15 @@ class PlayerController(private val app: NebulaApp) {
     fun moveItem(from: Int, to: Int) = withController { it.moveMediaItem(from, to) }
 
     fun cycleMode() = withController { c ->
-        // list loop → single loop → shuffle → list loop
-        when {
-            c.shuffleModeEnabled -> { c.shuffleModeEnabled = false; c.repeatMode = Player.REPEAT_MODE_ALL }
-            c.repeatMode == Player.REPEAT_MODE_ONE -> { c.repeatMode = Player.REPEAT_MODE_ALL; c.shuffleModeEnabled = true }
-            else -> c.repeatMode = Player.REPEAT_MODE_ONE
-        }
+        val (nextRepeat, nextShuffle) = nextPlayMode(c.repeatMode, c.shuffleModeEnabled)
+        c.repeatMode = nextRepeat
+        c.shuffleModeEnabled = nextShuffle
     }
+}
+
+/** Play mode cycle order: list loop → single loop → shuffle → list loop. */
+fun nextPlayMode(repeatMode: Int, shuffle: Boolean): Pair<Int, Boolean> = when {
+    shuffle -> Player.REPEAT_MODE_ALL to false
+    repeatMode == Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL to true
+    else -> Player.REPEAT_MODE_ONE to false
 }

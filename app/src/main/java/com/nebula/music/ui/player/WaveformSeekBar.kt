@@ -26,7 +26,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,14 +43,15 @@ import androidx.compose.ui.unit.sp
 import com.nebula.music.data.model.ChorusRange
 import com.nebula.music.ui.fx.SpectrumState
 import com.nebula.music.ui.fx.glass
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.sin
 
 /**
  * Interactive aurora waveform scrubber with:
- *  - Live audio-reactive waveform bars
+ *  - Live audio-reactive waveform bars (drawn per-frame in Canvas without recomposition)
  *  - Official NetEase Chorus Climax golden/neon segment highlights
- *  - One-tap "✦ 跳转高潮 / 副歌高潮中" pill + streaming quality badge
+ *  - One-tap "✦ 空降副歌 / ✦ 高潮超频中" pill + streaming quality badge
  */
 @Composable
 fun WaveformSeekBar(
@@ -69,23 +69,19 @@ fun WaveformSeekBar(
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
-    var livePos by remember { mutableLongStateOf(0L) }
-    var phase by remember { mutableFloatStateOf(0f) }
+    var displayedSec by remember { mutableLongStateOf(0L) }
     val posProvider by rememberUpdatedState(position)
 
     LaunchedEffect(Unit) {
-        var last = 0L
-        while (true) withFrameNanos { now ->
-            val dt = if (last == 0L) 0f else (now - last) / 1e9f
-            last = now
-            livePos = posProvider()
-            phase += dt * 3.2f
+        while (true) {
+            val sec = posProvider().coerceAtLeast(0L) / 1000L
+            if (sec != displayedSec) displayedSec = sec
+            delay(250)
         }
     }
 
     val safeDur = durationMs.coerceAtLeast(1L)
-    val fraction = if (dragging) dragFraction else (livePos.toFloat() / safeDur).coerceIn(0f, 1f)
-    val displayPos = if (dragging) (dragFraction * safeDur).toLong() else livePos
+    val displayPos = if (dragging) (dragFraction * safeDur).toLong() else displayedSec * 1000L
     val chorusGold = Color(0xFFFFD166)
 
     Column(modifier.fillMaxWidth()) {
@@ -96,7 +92,9 @@ fun WaveformSeekBar(
                 .pointerInput(safeDur) {
                     detectTapGestures { offset ->
                         val f = (offset.x / size.width).coerceIn(0f, 1f)
-                        onSeek((f * safeDur).toLong())
+                        val targetMs = (f * safeDur).toLong()
+                        displayedSec = targetMs / 1000L
+                        onSeek(targetMs)
                     }
                 }
                 .pointerInput(safeDur) {
@@ -106,7 +104,9 @@ fun WaveformSeekBar(
                             dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
-                            onSeek((dragFraction * safeDur).toLong())
+                            val targetMs = (dragFraction * safeDur).toLong()
+                            displayedSec = targetMs / 1000L
+                            onSeek(targetMs)
                             dragging = false
                         },
                         onDragCancel = { dragging = false },
@@ -120,11 +120,13 @@ fun WaveformSeekBar(
         ) {
             Canvas(Modifier.fillMaxWidth().height(36.dp)) {
                 spectrum.frame
+                val liveFraction = if (dragging) dragFraction else (posProvider().toFloat() / safeDur).coerceIn(0f, 1f)
+                val phase = spectrum.elapsedSec * 3.2f
                 val bars = 56
                 val gap = size.width / bars * 0.36f
                 val barW = (size.width / bars) - gap
                 val midY = size.height / 2f
-                val playX = fraction * size.width
+                val playX = liveFraction * size.width
 
                 // Subtle golden backdrop glow behind Chorus climax sections
                 chorusRanges.forEach { range ->
@@ -151,7 +153,7 @@ fun WaveformSeekBar(
                     val isChorusBar = chorusRanges.any { it.contains(barMs) }
                     val x = i * (barW + gap) + gap / 2f
                     val seed = 0.30f + 0.44f * abs(sin(i * 0.67f) * sin(i * 0.23f + 1.1f)) + (if (isChorusBar) 0.14f else 0f)
-                    val distToHead = abs(norm - fraction)
+                    val distToHead = abs(norm - liveFraction)
                     val nearBoost = (1f - (distToHead * 7f).coerceIn(0f, 1f)) * (0.25f + spectrum.bass * 0.55f)
                     val wave = 0.08f * sin(phase + i * 0.35f) * spectrum.energy
                     val amp = (seed + nearBoost + wave).coerceIn(0.14f, 1f)

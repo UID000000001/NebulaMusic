@@ -1,13 +1,15 @@
-# 星云音乐 Nebula Music v2.0 ✨
+# 星云音乐 Nebula Music v2.0.1 ✨
 
 一款纯原生 **Kotlin + Jetpack Compose + AGSL Shader + Media3** 打造的高技术力炫技向 Android 音乐播放器，**内置 `weapi` / `eapi` 加密协议直连网易云音乐**（无需自建后端中转服务器，安装即用）。
 
-> **直接下载 v2.0.0 导演版安装包（Android 8.0+，已签名，可直接升级覆盖安装）**：
-> 👉 [**点击下载 `NebulaMusic-v2.0.0-release.apk`**](https://github.com/UID000000001/NebulaMusic/raw/main/release/NebulaMusic-v2.0.0-release.apk)
+> **直接下载 v2.0.1 独立正式签名安装包（Android 8.0+）**：
+> 👉 [**点击下载 `NebulaMusic-v2.0.1-release.apk`**](https://github.com/UID000000001/NebulaMusic/raw/main/release/NebulaMusic-v2.0.1-release.apk)
+>
+> *注：自 `v2.0.1` 起已启用独立正式发布签名（本地构建与 GitHub Actions CI 产物签名完全一致，后续版本均可直接无缝覆盖升级）。若此前安装了使用调试签名的 `v1.0.0` / `v2.0.0`，本次升级需先卸载旧版一次。*
 
 ---
 
-## v2.0 导演版核心炫技特性
+## 核心特性
 
 ### 1. 「9 大前景导演舞台 × 6 大 AGSL 背景引擎」自由混搭
 前景与背景彻底解耦，播放页顶部一键滑动切换舞台、右侧按钮一键轮换背景，可组合出 **54 种实时视觉氛围**：
@@ -21,11 +23,11 @@
   6. **花火词幕**：日系动态歌词 PV，每句随色块弹出，重拍与切句时绽放拖尾菊花粒子烟花。
   7. **时计齿轮**：三组精密啮合机械齿轮 + 擒纵钟摆 + 鼓面冲击波，歌词沿机械表盘流转。
   8. **浮名巨幕**：超大倾斜 3D 水印字体、海报角标、电影动态排版风格。
-  9. **黑洞视界（原创 AGSL 奇点）**：Android 13+ 实时相对论引力透镜吸积盘着色器 + 光子环 + 坠入视界的星光螺旋粒子。
+  9. **黑洞视界**：Android 13+ 实时相对论引力透镜吸积盘着色器 + 光子环 + 坠入视界的星光螺旋粒子。
 
-- **6 种实时着色器背景引擎（Android 13+ AGSL 离屏超采样渲染，低版本自动降级 Canvas）**：
+- **6 种实时着色器背景引擎（Android 13+ AGSL 离屏超采样渲染，低版本或编译异常自动降级 Canvas）**：
   - **星云流体**：封面动态取色 Domain-Warped fBm 流体渐变。
-  - **潜影抖动**：Ordered 4×4 Bayer 矩阵复古颗粒点阵渐变。
+  - **潜影抖动**：标准 Ordered 4×4 Bayer 矩阵复古颗粒点阵渐变。
   - **深空星穹**：三层陀螺仪视差闪烁银河 + 周期划过流星。
   - **斜切画境**：专辑封面沿呼吸光缝斜切为清晰/油画模糊双质感。
   - **极光帷幕**：四层垂直折叠极地光幕，随人声与低频律动起伏。
@@ -45,16 +47,16 @@
 ### 4. 原生直连网易云音乐 & 四大登录模式
 - 纯客户端实现 `weapi`（双重 AES-128-CBC + RSA）与 `eapi`（AES-128-ECB + MD5）加密。
 - 支持 **APP 扫码登录（推荐，实时显示扫码头像确认）**、**手机号 + 短信验证码**、**手机号 / 163 邮箱 + 密码** 以及 **免登录游客畅听模式**。
-- 支持 `128K` / `192K` / `HQ 320K` / `无损 FLAC` / `Hi-Res 24bit` 音质切换与 1GB LRU 磁盘音频缓存。
+- 支持 `128K` / `192K` / `HQ 320K` / `无损 FLAC` / `Hi-Res 24bit` 音质切换，按音质独立隔离 1GB LRU 磁盘音频缓存，并识别提示 VIP 试听片段。
 
 ---
 
-## 本地构建
+## 本地构建与测试
 
 环境要求：JDK 17+，Android SDK 35。
 
 ```bash
-./gradlew assembleRelease
+./gradlew testDebugUnitTest assembleRelease
 ```
 
-产物位于 `app/build/outputs/apk/release/app-release.apk`。
+产物位于 `app/build/outputs/apk/release/app-release.apk`。若需使用自定义正式签名，可在项目根目录创建 `keystore.properties`（已被 `.gitignore` 忽略）或设置环境变量 `NEBULA_KEYSTORE_PATH`、`NEBULA_STORE_PASSWORD`、`NEBULA_KEY_ALIAS`、`NEBULA_KEY_PASSWORD`。

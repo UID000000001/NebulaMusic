@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
@@ -31,8 +30,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.nebula.music.ui.theme.ArtColors
-import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.sin
 
 enum class BackgroundEngine(val key: String, val label: String, val subtitle: String) {
@@ -48,10 +48,23 @@ enum class BackgroundEngine(val key: String, val label: String, val subtitle: St
     }
 }
 
+/** Pure Kotlin mirror of the AGSL 4x4 ordered Bayer matrix threshold (0..1) for verification tests. */
+internal fun bayer4Threshold(x: Int, y: Int): Float {
+    val mx = ((x % 4) + 4) % 4
+    val my = ((y % 4) + 4) % 4
+    val lox = (mx % 2).toFloat()
+    val loy = (my % 2).toFloat()
+    val hix = floor(mx * 0.5f)
+    val hiy = floor(my * 0.5f)
+    val v0 = 2f * abs(lox - loy) + loy
+    val v1 = 2f * abs(hix - hiy) + hiy
+    return (v0 * 4f + v1 + 0.5f) / 16f
+}
+
 /**
  * Decoupled multi-engine background switcher. Combines freely with any foreground Lyric PV stage.
  * Uses Android 13+ AGSL RuntimeShader rendered offscreen and upscaled for smooth 120fps performance,
- * with pure Compose Canvas fallbacks on older Android versions.
+ * with pure Compose Canvas fallbacks on older Android versions or shader compile failure.
  */
 @Composable
 fun MultiEngineBackground(
@@ -90,6 +103,7 @@ fun MultiEngineBackground(
                             spectrum = spectrum,
                             tilt = tilt,
                             dim = dim,
+                            fallback = { DitherCanvasFallback(artColors, spectrum, dim) },
                         )
                     } else {
                         DitherCanvasFallback(artColors, spectrum, dim)
@@ -105,6 +119,7 @@ fun MultiEngineBackground(
                             spectrum = spectrum,
                             tilt = tilt,
                             dim = dim * 0.7f,
+                            fallback = { SoraCanvasFallback(artColors, spectrum, tilt) },
                         )
                     } else {
                         SoraCanvasFallback(artColors, spectrum, tilt)
@@ -130,6 +145,7 @@ fun MultiEngineBackground(
                             spectrum = spectrum,
                             tilt = tilt,
                             dim = dim * 0.75f,
+                            fallback = { AuroraCanvasFallback(artColors, spectrum) },
                         )
                     } else {
                         AuroraCanvasFallback(artColors, spectrum)
@@ -145,6 +161,9 @@ fun MultiEngineBackground(
                             spectrum = spectrum,
                             tilt = tilt,
                             dim = dim * 0.85f,
+                            fallback = {
+                                FluidBackground(artColors.gradient, speed = 1.25f, reactive = true, dim = dim, modifier = Modifier.fillMaxSize())
+                            },
                         )
                     } else {
                         FluidBackground(artColors.gradient, speed = 1.25f, reactive = true, dim = dim, modifier = Modifier.fillMaxSize())
@@ -164,8 +183,13 @@ private fun GenericAgslBackdrop(
     spectrum: SpectrumState,
     tilt: TiltState,
     dim: Float,
+    fallback: @Composable () -> Unit,
 ) {
-    val shader = remember(shaderSource) { RuntimeShader(shaderSource) }
+    val shader = remember(shaderSource) { runCatching { RuntimeShader(shaderSource) }.getOrNull() }
+    if (shader == null) {
+        fallback()
+        return
+    }
     val brush = remember(shader) { ShaderBrush(shader) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -224,14 +248,15 @@ float bayer4(float2 p) {
     float2 m = mod(floor(p), 4.0);
     float2 lo = mod(m, 2.0);
     float2 hi = floor(m * 0.5);
-    float v0 = lo.x * 2.0 + abs(lo.x - lo.y);
-    float v1 = hi.x * 2.0 + abs(hi.x - hi.y);
+    float v0 = 2.0 * abs(lo.x - lo.y) + lo.y;
+    float v1 = 2.0 * abs(hi.x - hi.y) + hi.y;
     return (v0 * 4.0 + v1 + 0.5) / 16.0;
 }
 
 half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / iResolution;
-    float aspect = iResolution.x / max(iResolution.y, 1.0);
+    float2 safeRes = max(iResolution, float2(1.0));
+    float2 uv = fragCoord / safeRes;
+    float aspect = safeRes.x / safeRes.y;
     float2 p = (uv - 0.5) * float2(aspect, 1.0) + iTilt * 0.08;
     float t = iTime * 0.35;
 
@@ -252,7 +277,7 @@ half4 main(float2 fragCoord) {
 
     // subtle film scanline
     col *= 0.92 + 0.08 * sin(fragCoord.y * 2.2);
-    return half4(clamp(col, 0.0, 1.0), 1.0);
+    return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
 }
 """
 
@@ -295,8 +320,9 @@ float starLayer(float2 uv, float scale, float t, float twinkle) {
 }
 
 half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / iResolution;
-    float aspect = iResolution.x / max(iResolution.y, 1.0);
+    float2 safeRes = max(iResolution, float2(1.0));
+    float2 uv = fragCoord / safeRes;
+    float aspect = safeRes.x / safeRes.y;
     float2 p = (uv - 0.5) * float2(aspect, 1.0);
     float t = iTime * 0.25;
 
@@ -327,12 +353,12 @@ half4 main(float2 fragCoord) {
     float meteor = smoothstep(0.012, 0.0, perp) * smoothstep(0.28, 0.0, proj) * smoothstep(0.0, 0.03, proj) * (1.0 - mt);
     col += mix(float3(1.0), c2, 0.4) * meteor * (1.4 + iTreble);
 
-    return half4(clamp(col, 0.0, 1.0), 1.0);
+    return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
 }
 """
 
 /**
- * 3) AURORA — Original Innovation: Volumetric Polar Aurora Curtains folding with Vocal + Bass
+ * 3) AURORA — Volumetric Polar Aurora Curtains folding with Vocal + Bass
  */
 private const val AURORA_SHADER = """
 uniform float2 iResolution;
@@ -356,7 +382,8 @@ float noise(float2 p) {
 }
 
 half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / iResolution;
+    float2 safeRes = max(iResolution, float2(1.0));
+    float2 uv = fragCoord / safeRes;
     float t = iTime * 0.28;
     float3 col = mix(c3 * 0.45, float3(0.02, 0.03, 0.08), uv.y);
 
@@ -378,12 +405,12 @@ half4 main(float2 fragCoord) {
 
     // Distant polar horizon glow
     col += c1 * exp(-abs(uv.y - 0.88) * 5.0) * (0.22 + iBass * 0.28);
-    return half4(clamp(col, 0.0, 1.0), 1.0);
+    return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
 }
 """
 
 /**
- * 4) CAUSTICS — Original Innovation: Underwater Refractive Prism Caustics with RGB Dispersion
+ * 4) CAUSTICS — Underwater Refractive Prism Caustics with RGB Dispersion
  */
 private const val CAUSTICS_SHADER = """
 uniform float2 iResolution;
@@ -413,8 +440,9 @@ float caustic(float2 p, float t) {
 }
 
 half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / iResolution;
-    float aspect = iResolution.x / max(iResolution.y, 1.0);
+    float2 safeRes = max(iResolution, float2(1.0));
+    float2 uv = fragCoord / safeRes;
+    float aspect = safeRes.x / safeRes.y;
     float2 p = (uv - 0.5) * float2(aspect, 1.0) * 3.8 + iTilt * 0.4;
     float t = iTime * (0.45 + iChorus * 0.22);
 
@@ -429,7 +457,7 @@ half4 main(float2 fragCoord) {
     float3 tint = mix(c0, c2, 0.5 + 0.5 * sin(uv.x * 3.14 + t * 0.3));
     float3 col = base + prism * mix(tint, float3(1.0), 0.38) * (0.95 + iVocal * 0.65 + iTreble * 0.45);
     col += c2 * exp(-length(uv - 0.5) * 2.1) * (0.14 + iBass * 0.22);
-    return half4(clamp(col, 0.0, 1.0), 1.0);
+    return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
 }
 """
 
@@ -454,6 +482,7 @@ private fun MonetSplitBackground(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    spectrum.frame
                     val s = 1.15f + spectrum.bass * 0.06f
                     scaleX = s; scaleY = s
                     translationX = tilt.x * 24f
@@ -474,6 +503,7 @@ private fun MonetSplitBackground(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        spectrum.frame
                         val s = 1.06f + spectrum.kickPulse * 0.03f
                         scaleX = s; scaleY = s
                         translationX = -tilt.x * 16f
@@ -525,9 +555,7 @@ private fun MonetSplitBackground(
                     ),
                 ),
             )
-            clipPath(Path().apply { moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }) {
-                drawRect(artColors.primary.copy(alpha = 0.16f), blendMode = BlendMode.Screen)
-            }
+            drawRect(artColors.primary.copy(alpha = 0.16f), blendMode = BlendMode.Screen)
         }
     }
 }

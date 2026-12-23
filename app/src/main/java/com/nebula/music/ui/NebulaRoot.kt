@@ -42,8 +42,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,7 +110,7 @@ fun NebulaRoot(app: NebulaApp) {
             val pos = app.player.positionMs
             val nowChorus = chorusRanges.any { it.contains(pos) }
             if (nowChorus != inChorus) inChorus = nowChorus
-            delay(250)
+            delay(if (playerState.isPlaying) 250L else 700L)
         }
     }
 
@@ -128,7 +128,10 @@ fun NebulaRoot(app: NebulaApp) {
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     val playerExpansion = remember { Animatable(0f) }
-    var expansionProgress by remember { mutableFloatStateOf(0f) }
+    val shellBgActive by remember { derivedStateOf { playerExpansion.value < 0.94f } }
+    val shellReactive by remember(playerState.isPlaying) {
+        derivedStateOf { playerState.isPlaying && playerExpansion.value < 0.8f }
+    }
 
     LaunchedEffect(Unit) {
         app.player.connect()
@@ -147,12 +150,13 @@ fun NebulaRoot(app: NebulaApp) {
     NebulaTheme(accent = artColors.accent) {
         CompositionLocalProvider(LocalArtColors provides artColors) {
             Box(Modifier.fillMaxSize().background(Color(0xFF07060C))) {
-                // Ambient Living AGSL Shader across the shell
+                // Ambient Living AGSL Shader across the shell (auto-pauses when Full Player covers it)
                 FluidBackground(
                     colors = artColors.gradient,
                     speed = 0.45f,
-                    reactive = playerState.isPlaying && expansionProgress < 0.8f,
+                    reactive = shellReactive,
                     dim = 0.56f,
+                    active = shellBgActive,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -161,10 +165,11 @@ fun NebulaRoot(app: NebulaApp) {
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val s = 1f - expansionProgress * 0.06f
+                            val p = playerExpansion.value.coerceIn(0f, 1f)
+                            val s = 1f - p * 0.06f
                             scaleX = s
                             scaleY = s
-                            alpha = (1f - expansionProgress * 1.15f).coerceIn(0f, 1f)
+                            alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
                         },
                 ) {
                     AnimatedContent(
@@ -232,7 +237,6 @@ fun NebulaRoot(app: NebulaApp) {
                         tilt = tilt,
                         bottomNavClearance = 78.dp,
                         expansion = playerExpansion,
-                        onExpansionChanged = { expansionProgress = it },
                     )
                 }
 
@@ -248,8 +252,9 @@ fun NebulaRoot(app: NebulaApp) {
                         .align(Alignment.BottomCenter)
                         .padding(bottom = navInset + 10.dp, start = 28.dp, end = 28.dp)
                         .graphicsLayer {
-                            translationY = expansionProgress * 260f
-                            alpha = (1f - expansionProgress * 2f).coerceIn(0f, 1f)
+                            val p = playerExpansion.value.coerceIn(0f, 1f)
+                            translationY = p * 260f
+                            alpha = (1f - p * 2f).coerceIn(0f, 1f)
                         },
                 )
 

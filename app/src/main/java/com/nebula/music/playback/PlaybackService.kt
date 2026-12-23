@@ -56,13 +56,20 @@ class PlaybackService : MediaSessionService() {
         val resolving = ResolvingDataSource.Factory(http) { spec ->
             if (spec.uri.scheme == SCHEME) {
                 val id = spec.uri.lastPathSegment?.toLongOrNull() ?: throw IOException("bad id")
-                val url = runCatching { app.api.songUrlBlocking(id, app.settings.quality) }.getOrNull()
+                val stream = runCatching { app.api.songStreamBlocking(id, app.settings.quality) }.getOrNull()
                     ?: throw IOException("暂无版权或需要 VIP")
-                spec.withUri(Uri.parse(url))
+                if (stream.isTrial) {
+                    app.events.tryEmit("当前为 VIP 试听片段，登录黑胶 VIP 可听完整版")
+                }
+                spec.withUri(Uri.parse(stream.url))
             } else spec
         }
         val cached = CacheDataSource.Factory()
             .setCache(app.mediaCache)
+            .setCacheKeyFactory { spec ->
+                if (spec.uri.scheme == SCHEME) "${spec.uri}@${app.settings.quality}"
+                else spec.key ?: spec.uri.toString()
+            }
             .setUpstreamDataSourceFactory(resolving)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 

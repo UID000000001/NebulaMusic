@@ -42,20 +42,26 @@ fun FluidBackground(
     speed: Float = 1f,
     reactive: Boolean = true,
     dim: Float = 0f,
+    active: Boolean = true,
 ) {
     val time = remember { mutableFloatStateOf(0f) }
     val bass = remember { mutableFloatStateOf(0f) }
     val currentReactive by rememberUpdatedState(reactive)
     val currentSpeed by rememberUpdatedState(speed)
-    LaunchedEffect(Unit) {
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
         var last = 0L
         while (true) withFrameNanos { now ->
-            val dt = if (last == 0L) 0f else (now - last) / 1e9f
+            val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
             last = now
             val target = if (currentReactive) SpectrumAnalyzer.bass else 0f
             bass.floatValue += (target - bass.floatValue) * (dt * 6f).coerceAtMost(1f)
             time.floatValue += dt * currentSpeed * (1f + bass.floatValue * 1.5f)
         }
+    }
+    if (!active) {
+        Box(modifier)
+        return
     }
     val c = colors.ifEmpty { listOf(Color(0xFF2B0F54), Color(0xFFAB1F65), Color(0xFF3F2A8C), Color(0xFF0B1A3A)) }
     Box(modifier) {
@@ -90,8 +96,9 @@ float fbm(float2 p) {
     return v;
 }
 half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / iResolution;
-    float2 p = uv * float2(iResolution.x / iResolution.y, 1.0) * 1.7;
+    float2 safeRes = max(iResolution, float2(1.0));
+    float2 uv = fragCoord / safeRes;
+    float2 p = uv * float2(safeRes.x / safeRes.y, 1.0) * 1.7;
     float t = iTime * 0.09;
     float2 q = float2(fbm(p + float2(0.0, t)), fbm(p + float2(5.2, 1.3) - t));
     float2 r = float2(fbm(p + 3.0 * q + float2(1.7, 9.2) + t * 1.4),
@@ -104,20 +111,24 @@ half4 main(float2 fragCoord) {
     float v = smoothstep(1.3, 0.2, length(uv - 0.5) * 1.35);
     col *= mix(0.40, 1.0, v);
     col += (hash(fragCoord + fract(iTime * 7.0)) - 0.5) * 0.04;
-    return half4(half3(col), 1.0);
+    return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
 }
 """
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
 private fun ShaderGradient(colors: List<Color>, time: () -> Float, bass: () -> Float) {
-    val shader = remember { RuntimeShader(SHADER) }
-    val brush = remember { ShaderBrush(shader) }
+    val shader = remember { runCatching { RuntimeShader(SHADER) }.getOrNull() }
+    if (shader == null) {
+        CanvasGradient(colors, time, bass)
+        return
+    }
+    val brush = remember(shader) { ShaderBrush(shader) }
     val scale = 4f
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val w = constraints.maxWidth / scale
-        val h = constraints.maxHeight / scale
+        val w = (constraints.maxWidth / scale).coerceAtLeast(1f)
+        val h = (constraints.maxHeight / scale).coerceAtLeast(1f)
         Canvas(
             Modifier
                 .align(Alignment.TopStart)

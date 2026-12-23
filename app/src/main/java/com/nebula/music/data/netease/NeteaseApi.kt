@@ -34,6 +34,8 @@ sealed interface QrState {
     data class Error(val message: String) : QrState
 }
 
+data class SongStream(val url: String, val isTrial: Boolean)
+
 /**
  * Direct client for the (unofficial) NetEase Cloud Music API — no proxy server needed.
  */
@@ -100,8 +102,9 @@ class NeteaseApi(private val cookies: CookieStore) {
             .build()
         http.newCall(req).execute().use { resp ->
             captureCookies(resp)
-            val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).obj()
-                ?: throw ApiException(resp.code, "服务器返回异常")
+            val body = resp.body?.string().orEmpty()
+            val obj = runCatching { json.parseToJsonElement(body).obj() }.getOrNull()
+                ?: throw ApiException(resp.code, "服务器返回异常 (${resp.code})")
             ensureOk(obj)
             obj
         }
@@ -236,16 +239,24 @@ class NeteaseApi(private val cookies: CookieStore) {
 
     // ───────────────────────── Playback ─────────────────────────
 
-    /** Returns the stream URL or null if unavailable (copyright / VIP restrictions). */
-    suspend fun songUrl(id: Long, level: String): String? {
+    /** Returns stream URL + trial flag, or null if unavailable (copyright / VIP restrictions). */
+    suspend fun songStream(id: Long, level: String): SongStream? {
         val r = weapi("/song/enhance/player/url/v1", data {
             put("ids", "[$id]"); put("level", level); put("encodeType", "flac")
         })
-        return r.a("data").objects().firstOrNull()?.str("url")
+        val item = r.a("data").objects().firstOrNull() ?: return null
+        val url = item.str("url") ?: return null
+        val isTrial = item.o("freeTrialInfo") != null
+        return SongStream(url, isTrial)
     }
 
-    fun songUrlBlocking(id: Long, level: String): String? =
-        kotlinx.coroutines.runBlocking { songUrl(id, level) }
+    fun songStreamBlocking(id: Long, level: String): SongStream? =
+        kotlinx.coroutines.runBlocking { songStream(id, level) }
+
+    /** Returns the stream URL or null if unavailable (copyright / VIP restrictions). */
+    suspend fun songUrl(id: Long, level: String): String? = songStream(id, level)?.url
+
+    fun songUrlBlocking(id: Long, level: String): String? = songStreamBlocking(id, level)?.url
 
     suspend fun lyrics(id: Long): Lyrics {
         val r = runCatching {

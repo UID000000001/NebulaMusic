@@ -24,11 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -176,7 +176,7 @@ fun SongRow(
         if (onPlayNext != null) {
             IconButton(onClick = onPlayNext, modifier = Modifier.size(34.dp)) {
                 Icon(
-                    imageVector = Icons.Rounded.PlaylistAdd,
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     contentDescription = "下一首播放",
                     tint = Color.White.copy(alpha = 0.58f),
                     modifier = Modifier.size(20.dp),

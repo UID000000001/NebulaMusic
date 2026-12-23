@@ -29,9 +29,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -83,8 +79,8 @@ import com.nebula.music.data.model.Lyrics
 import com.nebula.music.data.model.Song
 import com.nebula.music.ui.fx.SpectrumState
 import com.nebula.music.ui.fx.TiltState
-import com.nebula.music.ui.fx.glass
 import com.nebula.music.ui.theme.ArtColors
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -92,7 +88,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * All 9 selectable visual Director Stages in Nebula Music v2.0.
+ * All 9 selectable visual Director Stages in Nebula Music.
  * Freely combinable with any of the 6 AGSL Background Engines!
  */
 enum class StageMode(val key: String, val label: String, val subtitle: String, val badge: String) {
@@ -111,30 +107,32 @@ enum class StageMode(val key: String, val label: String, val subtitle: String, v
     }
 }
 
-/** Shared live lyric tracker for all PV director stages. */
+/**
+ * Shared live lyric tracker for all PV director stages.
+ * Only triggers recomposition when the active lyric line index actually changes.
+ */
 @Composable
-private fun rememberActiveLyricIndex(lyrics: Lyrics, position: () -> Long, offsetMs: Long): Pair<Int, Long> {
+private fun rememberActiveLyricIndex(lyrics: Lyrics, position: () -> Long, offsetMs: Long): Int {
     var activeIdx by remember(lyrics) { mutableIntStateOf(0) }
-    var livePos by remember { mutableLongStateOf(0L) }
     val posGetter by rememberUpdatedState(position)
     val off by rememberUpdatedState(offsetMs)
 
     LaunchedEffect(lyrics) {
         while (true) withFrameNanos {
             val p = (posGetter() + off).coerceAtLeast(0L)
-            livePos = p
             val idx = lyrics.lines.indexOfLast { it.startMs <= p + 120 }.coerceAtLeast(0)
             if (idx != activeIdx) activeIdx = idx
         }
     }
-    return activeIdx to livePos
+    return activeIdx
 }
 
-/** Shared word-by-word glowing swept lyric text component used across PV director stages. */
+/** Shared word-by-word glowing swept lyric text component; reads position in draw phase (zero recomposition). */
 @Composable
 private fun KaraokeSweptText(
     line: LyricLine,
-    positionMs: Long,
+    position: () -> Long,
+    frame: () -> Long,
     accent: Color,
     fontSize: Int,
     textAlign: TextAlign = TextAlign.Center,
@@ -162,7 +160,8 @@ private fun KaraokeSweptText(
             if (l == null) {
                 drawContent(); return@drawWithContent
             }
-            val chars = sungChars(line, positionMs)
+            frame()
+            val chars = sungChars(line, position())
             val bounds = Rect(Offset.Zero, size)
             drawIntoCanvas { c ->
                 c.saveLayer(bounds, Paint().apply { alpha = 0.28f }); drawContent(); c.restore()
@@ -199,6 +198,31 @@ private fun KaraokeSweptText(
 }
 
 @Composable
+private fun ChronographTimeLabel(
+    position: () -> Long,
+    modifier: Modifier = Modifier,
+) {
+    val posGetter by rememberUpdatedState(position)
+    var sec by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val next = posGetter().coerceAtLeast(0L) / 1000L
+            if (next != sec) sec = next
+            delay(250)
+        }
+    }
+    Text(
+        text = "CHRONOGRAPH · ${formatMs(sec * 1000L)}",
+        color = Color(0xFFFFD88A).copy(alpha = 0.78f),
+        fontSize = 11.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.8.sp,
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun EmptyLyricPlaceholder(song: Song, label: String, accent: Color) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -228,17 +252,20 @@ fun BeamsLyricStage(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val (idx, livePos) = rememberActiveLyricIndex(lyrics, position, offsetMs)
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    val adjustedPos: () -> Long = remember { { (posGetter() + curOffset).coerceAtLeast(0L) } }
+    val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
     val prevLine = lyrics.lines.getOrNull(idx - 1)
     val nextLine = lyrics.lines.getOrNull(idx + 1)
-    val wordRatio = curLine?.let { lineProgress(it, livePos) } ?: 0.5f
 
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // Volumetric stage spotlight cones + dust motes + floor reflection
         Canvas(Modifier.fillMaxSize()) {
             spectrum.frame
             val t = spectrum.elapsedSec
+            val wordRatio = curLine?.let { lineProgress(it, adjustedPos()) } ?: 0.5f
             val vocal = (spectrum.vocal * spectrum.drive).coerceIn(0f, 1.8f)
             val kick = (spectrum.kickPulse * spectrum.drive).coerceIn(0f, 1.5f)
             val chorus = spectrum.chorusEnergy
@@ -351,7 +378,8 @@ fun BeamsLyricStage(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         KaraokeSweptText(
                             line = ln,
-                            positionMs = livePos,
+                            position = adjustedPos,
+                            frame = { spectrum.frame },
                             accent = artColors.accent,
                             fontSize = 31,
                             modifier = Modifier.fillMaxWidth(),
@@ -431,7 +459,10 @@ fun RainFogLyricStage(
     tilt: TiltState,
     modifier: Modifier = Modifier,
 ) {
-    val (idx, livePos) = rememberActiveLyricIndex(lyrics, position, offsetMs)
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    val adjustedPos: () -> Long = remember { { (posGetter() + curOffset).coerceAtLeast(0L) } }
+    val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
     val nextLine = lyrics.lines.getOrNull(idx + 1)
     val sim = remember { RainSimulation(72) }
@@ -536,7 +567,8 @@ fun RainFogLyricStage(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         KaraokeSweptText(
                             line = ln,
-                            positionMs = livePos,
+                            position = adjustedPos,
+                            frame = { spectrum.frame },
                             accent = Color(0xFF9BE7FF),
                             fontSize = 30,
                             fontWeight = FontWeight.Bold,
@@ -624,7 +656,6 @@ private class HanabiEngine {
             )
         }
 
-        val scale = size.minDimension
         for (i in 0 until cap) {
             if (life[i] <= 0f) continue
             val prevX = x[i] * size.width
@@ -681,7 +712,10 @@ fun HanabiLyricStage(
     spectrum: SpectrumState,
     modifier: Modifier = Modifier,
 ) {
-    val (idx, livePos) = rememberActiveLyricIndex(lyrics, position, offsetMs)
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    val adjustedPos: () -> Long = remember { { (posGetter() + curOffset).coerceAtLeast(0L) } }
+    val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
     val engine = remember { HanabiEngine() }
     val palette = remember(artColors) {
@@ -723,6 +757,7 @@ fun HanabiLyricStage(
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
                         .graphicsLayer {
+                            spectrum.frame
                             rotationZ = tiltDeg
                             val pop = 1f + spectrum.kickPulse * 0.04f * spectrum.drive
                             scaleX = pop; scaleY = pop
@@ -755,7 +790,8 @@ fun HanabiLyricStage(
                     ) {
                         KaraokeSweptText(
                             line = ln,
-                            positionMs = livePos,
+                            position = adjustedPos,
+                            frame = { spectrum.frame },
                             accent = blockCol,
                             fontSize = 29,
                             modifier = Modifier.fillMaxWidth(),
@@ -841,7 +877,10 @@ fun ClockworkLyricStage(
     spectrum: SpectrumState,
     modifier: Modifier = Modifier,
 ) {
-    val (idx, livePos) = rememberActiveLyricIndex(lyrics, position, offsetMs)
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    val adjustedPos: () -> Long = remember { { (posGetter() + curOffset).coerceAtLeast(0L) } }
+    val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
     val prevLine = lyrics.lines.getOrNull(idx - 1)
     val nextLine = lyrics.lines.getOrNull(idx + 1)
@@ -934,13 +973,8 @@ fun ClockworkLyricStage(
                     .padding(start = 52.dp, end = 24.dp),
                 horizontalAlignment = Alignment.End,
             ) {
-                Text(
-                    text = "CHRONOGRAPH · ${formatMs(livePos)}",
-                    color = Color(0xFFFFD88A).copy(alpha = 0.78f),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.8.sp,
+                ChronographTimeLabel(
+                    position = adjustedPos,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
                 if (prevLine != null) {
@@ -966,7 +1000,8 @@ fun ClockworkLyricStage(
                     Column(horizontalAlignment = Alignment.End) {
                         KaraokeSweptText(
                             line = ln,
-                            positionMs = livePos,
+                            position = adjustedPos,
+                            frame = { spectrum.frame },
                             accent = Color(0xFFFFD88A),
                             fontSize = 29,
                             textAlign = TextAlign.End,
@@ -1012,9 +1047,13 @@ fun TypographyLyricStage(
     artColors: ArtColors,
     spectrum: SpectrumState,
     tilt: TiltState,
+    inChorus: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val (idx, livePos) = rememberActiveLyricIndex(lyrics, position, offsetMs)
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    val adjustedPos: () -> Long = remember { { (posGetter() + curOffset).coerceAtLeast(0L) } }
+    val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
     val nextLine = lyrics.lines.getOrNull(idx + 1)
 
@@ -1051,7 +1090,7 @@ fun TypographyLyricStage(
         if (curLine != null) {
             Text(
                 text = curLine.text.uppercase(),
-                color = artColors.accent.copy(alpha = 0.13f + spectrum.vocal * 0.08f),
+                color = artColors.accent,
                 fontSize = 84.sp,
                 lineHeight = 82.sp,
                 fontWeight = FontWeight.Black,
@@ -1062,6 +1101,8 @@ fun TypographyLyricStage(
                     .align(Alignment.Center)
                     .fillMaxWidth()
                     .graphicsLayer {
+                        spectrum.frame
+                        alpha = (0.13f + spectrum.vocal * 0.08f).coerceIn(0f, 1f)
                         rotationZ = -10f + tilt.x * 5f
                         rotationY = tilt.x * 12f
                         scaleX = 1.22f + spectrum.bass * 0.06f
@@ -1090,7 +1131,7 @@ fun TypographyLyricStage(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (spectrum.chorusEnergy > 0.35f) "★ CLIMAX" else "KINETIC MG",
+                text = if (inChorus) "★ CLIMAX" else "KINETIC MG",
                 color = artColors.accent,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -1127,7 +1168,8 @@ fun TypographyLyricStage(
                     Column {
                         KaraokeSweptText(
                             line = ln,
-                            positionMs = livePos,
+                            position = adjustedPos,
+                            frame = { spectrum.frame },
                             accent = artColors.accent,
                             fontSize = 36,
                             textAlign = TextAlign.Start,
@@ -1165,7 +1207,7 @@ fun TypographyLyricStage(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════
-// STAGE 6 (ORIGINAL INNOVATION): 黑洞视界 (BLACKHOLE) — AGSL Relativistic Accretion Singularity
+// STAGE 6: 黑洞视界 (BLACKHOLE) — AGSL Relativistic Accretion Singularity
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 private const val BLACKHOLE_SHADER = """
 uniform float2 iResolution;
@@ -1188,8 +1230,9 @@ float noise(float2 p) {
 }
 
 half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / iResolution;
-    float aspect = iResolution.x / max(iResolution.y, 1.0);
+    float2 safeRes = max(iResolution, float2(1.0));
+    float2 uv = fragCoord / safeRes;
+    float aspect = safeRes.x / safeRes.y;
     float2 p = (uv - 0.5) * float2(aspect, 1.0) - iTilt * 0.08;
     float r = length(p);
     float ang = atan(p.y, p.x);
@@ -1221,8 +1264,10 @@ half4 main(float2 fragCoord) {
     float shadow = smoothstep(rs * 0.94, rs * 1.06, r);
     col *= shadow;
 
-    float alpha = clamp(length(col) * 1.15 + (1.0 - shadow) * 0.96, 0.0, 1.0);
-    return half4(clamp(col, 0.0, 1.0), alpha);
+    float3 clamped = clamp(col, 0.0, 1.0);
+    float maxChan = max(clamped.r, max(clamped.g, clamped.b));
+    float alpha = clamp(max(maxChan, length(clamped) * 1.15) + (1.0 - shadow) * 0.96, 0.0, 1.0);
+    return half4(half3(min(clamped, float3(alpha))), half(alpha));
 }
 """
 
@@ -1236,9 +1281,13 @@ fun BlackholeLyricStage(
     artColors: ArtColors,
     spectrum: SpectrumState,
     tilt: TiltState,
+    inChorus: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val (idx, livePos) = rememberActiveLyricIndex(lyrics, position, offsetMs)
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    val adjustedPos: () -> Long = remember { { (posGetter() + curOffset).coerceAtLeast(0L) } }
+    val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
 
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1278,7 +1327,7 @@ fun BlackholeLyricStage(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = if (spectrum.chorusEnergy > 0.35f) "EVENT HORIZON · SINGULARITY OVERDRIVE" else "GRAVITATIONAL LENSING · 奇点共振",
+                    text = if (inChorus) "EVENT HORIZON · SINGULARITY OVERDRIVE" else "GRAVITATIONAL LENSING · 奇点共振",
                     color = artColors.accent.copy(alpha = 0.80f),
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1298,7 +1347,8 @@ fun BlackholeLyricStage(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         KaraokeSweptText(
                             line = ln,
-                            positionMs = livePos,
+                            position = adjustedPos,
+                            frame = { spectrum.frame },
                             accent = artColors.accent,
                             fontSize = 30,
                             modifier = Modifier.fillMaxWidth(),
@@ -1322,7 +1372,11 @@ fun BlackholeLyricStage(
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
 private fun BlackholeAgslLayer(artColors: ArtColors, spectrum: SpectrumState, tilt: TiltState) {
-    val shader = remember { RuntimeShader(BLACKHOLE_SHADER) }
+    val shader = remember { runCatching { RuntimeShader(BLACKHOLE_SHADER) }.getOrNull() }
+    if (shader == null) {
+        BlackholeCanvasFallback(artColors, spectrum)
+        return
+    }
     val brush = remember(shader) { ShaderBrush(shader) }
     val scale = 2.5f
     BoxWithConstraints(Modifier.fillMaxSize()) {

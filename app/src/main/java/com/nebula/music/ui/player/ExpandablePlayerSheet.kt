@@ -63,12 +63,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +96,7 @@ import com.nebula.music.NebulaApp
 import com.nebula.music.data.model.ChorusRange
 import com.nebula.music.data.model.Lyrics
 import com.nebula.music.playback.PlayerUiState
+import com.nebula.music.playback.nextPlayMode
 import com.nebula.music.ui.fx.BackgroundEngine
 import com.nebula.music.ui.fx.InteractiveFxOverlay
 import com.nebula.music.ui.fx.MultiEngineBackground
@@ -110,7 +111,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Gesture-driven morphing player container (Nebula v2.0 Director's Cut):
+ * Gesture-driven morphing player container:
  *  - expansion = 0f : Floating frosted-glass MiniPlayer hovering above the bottom nav pill
  *  - expansion = 1f : Full-Screen Director Stage with 9 switchable Lyric PV / 3D / AGSL Blackhole stages
  *                     freely mixed with 6 AGSL Background Shaders, NetEase Chorus Climax Overdrive,
@@ -127,7 +128,6 @@ fun ExpandablePlayerSheet(
     tilt: TiltState,
     bottomNavClearance: Dp,
     expansion: Animatable<Float, *>,
-    onExpansionChanged: (Float) -> Unit,
 ) {
     val song = playerState.song ?: return
     val scope = rememberCoroutineScope()
@@ -154,7 +154,6 @@ fun ExpandablePlayerSheet(
     var showConsole by remember { mutableStateOf(false) }
     var zenMode by remember { mutableStateOf(false) }
     var showZenHint by remember { mutableStateOf(false) }
-    var livePos by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(song.id) {
         lyrics = Lyrics.EMPTY
@@ -171,12 +170,7 @@ fun ExpandablePlayerSheet(
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) withFrameNanos { livePos = app.player.positionMs }
-    }
-
     val progress = expansion.value.coerceIn(0f, 1f)
-    onExpansionChanged(progress)
 
     // Exit Zen mode first, then collapse player sheet on Back button
     BackHandler(enabled = zenMode || progress > 0.5f) {
@@ -252,23 +246,36 @@ fun ExpandablePlayerSheet(
                 )
                 .observeTouchRipples(enabled = touchRippleFx && progress > 0.8f, controller = ripples),
         ) {
-            // Decoupled Multi-Engine AGSL Background inside the player
-            MultiEngineBackground(
-                engine = if (progress > 0.2f) bgEngine else BackgroundEngine.FLUID,
-                artColors = artColors,
-                coverUrl = song.cover,
-                spectrum = spectrum,
-                tilt = tilt,
-                dim = lerp(0.45f, if (zenMode) 0.14f else 0.24f, progress),
-                modifier = Modifier.fillMaxSize(),
-            )
+            // Decoupled Multi-Engine AGSL Background (only active while expanding/expanded so mini-player stays lightweight)
+            if (progress > 0.02f) {
+                MultiEngineBackground(
+                    engine = if (progress > 0.2f) bgEngine else BackgroundEngine.FLUID,
+                    artColors = artColors,
+                    coverUrl = song.cover,
+                    spectrum = spectrum,
+                    tilt = tilt,
+                    dim = lerp(0.45f, if (zenMode) 0.14f else 0.24f, progress),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    artColors.deep.copy(alpha = 0.72f),
+                                    artColors.primary.copy(alpha = 0.24f),
+                                    Color(0xFF131020),
+                                ),
+                            ),
+                        ),
+                )
+            }
 
             // ─────────────── COLLAPSED MINI-PLAYER CONTENT ───────────────
             val miniAlpha = (1f - progress * 3.2f).coerceIn(0f, 1f)
             if (miniAlpha > 0.005f) {
-                val activeLyric = remember(lyrics, (livePos + lyricOffsetMs) / 250) {
-                    lyrics.lines.lastOrNull { it.startMs <= livePos + lyricOffsetMs + 120 }?.text
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -311,12 +318,13 @@ fun ExpandablePlayerSheet(
                                 maxLines = 1,
                                 modifier = Modifier.basicMarquee(),
                             )
-                            Text(
-                                text = activeLyric?.takeIf { it.isNotBlank() } ?: "${song.artistText} · ${song.album.name}",
-                                color = if (!activeLyric.isNullOrBlank()) artColors.accent else Color.White.copy(alpha = 0.65f),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            MiniPlayerLyricSubtitle(
+                                lyrics = lyrics,
+                                position = { app.player.positionMs },
+                                offsetMs = lyricOffsetMs,
+                                isPlaying = playerState.isPlaying,
+                                fallback = "${song.artistText} · ${song.album.name}",
+                                accent = artColors.accent,
                             )
                         }
                         Spacer(Modifier.width(6.dp))
@@ -361,13 +369,14 @@ fun ExpandablePlayerSheet(
                     }
 
                     val dur = playerState.durationMs.coerceAtLeast(1L)
-                    val frac = (livePos.toFloat() / dur).coerceIn(0f, 1f)
                     Canvas(
                         Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .height(2.5.dp),
                     ) {
+                        spectrum.frame
+                        val frac = (app.player.positionMs.toFloat() / dur).coerceIn(0f, 1f)
                         drawRect(Color.White.copy(alpha = 0.12f))
                         drawRect(
                             Brush.horizontalGradient(listOf(artColors.primary, artColors.accent, Color.White)),
@@ -397,14 +406,7 @@ fun ExpandablePlayerSheet(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = stageTopPad, bottom = stageBottomPad)
-                            .graphicsLayer { alpha = stageAlpha }
-                            .then(
-                                if (zenMode) {
-                                    Modifier.pointerInput(Unit) {
-                                        detectTapGestures(onTap = { zenMode = false })
-                                    }
-                                } else Modifier,
-                            ),
+                            .graphicsLayer { alpha = stageAlpha },
                     ) {
                         AnimatedContent(
                             targetState = stageMode,
@@ -426,6 +428,7 @@ fun ExpandablePlayerSheet(
                                             isPlaying = playerState.isPlaying,
                                             artColors = artColors,
                                             spectrum = spectrum,
+                                            tilt = tilt,
                                             showVinyl = mode == StageMode.VINYL,
                                             vizMode = vizMode,
                                             onToggleSide = {
@@ -437,41 +440,14 @@ fun ExpandablePlayerSheet(
                                                 .weight(1f),
                                         )
                                         // Live lyric preview strip — tap to jump into Classic Fluid Lyrics!
-                                        val adj = livePos + lyricOffsetMs
-                                        val curIdx = remember(lyrics, adj / 150) {
-                                            lyrics.lines.indexOfLast { it.startMs <= adj + 120 }
-                                        }
-                                        val curLine = lyrics.lines.getOrNull(curIdx)
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 28.dp, vertical = 4.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .clickable { app.settings.stageMode = StageMode.CLASSIC.key }
-                                                .padding(vertical = 5.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                        ) {
-                                            Text(
-                                                text = curLine?.text ?: "轻触翻转 3D 全息 · 顶部可切换 9 种导演舞台",
-                                                color = Color.White.copy(alpha = 0.94f),
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            val sub = curLine?.secondaryLines(lyricSubMode)?.firstOrNull()
-                                                ?: lyrics.lines.getOrNull(curIdx + 1)?.text
-                                            if (!sub.isNullOrBlank()) {
-                                                Text(
-                                                    text = sub,
-                                                    color = Color.White.copy(alpha = 0.52f),
-                                                    fontSize = 12.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(top = 2.dp),
-                                                )
-                                            }
-                                        }
+                                        LiveLyricPreviewStrip(
+                                            lyrics = lyrics,
+                                            position = { app.player.positionMs },
+                                            offsetMs = lyricOffsetMs,
+                                            isPlaying = playerState.isPlaying,
+                                            subMode = lyricSubMode,
+                                            onClick = { app.settings.stageMode = StageMode.CLASSIC.key },
+                                        )
                                     }
                                 }
 
@@ -542,6 +518,7 @@ fun ExpandablePlayerSheet(
                                     artColors = artColors,
                                     spectrum = spectrum,
                                     tilt = tilt,
+                                    inChorus = inChorus,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -554,10 +531,22 @@ fun ExpandablePlayerSheet(
                                     artColors = artColors,
                                     spectrum = spectrum,
                                     tilt = tilt,
+                                    inChorus = inChorus,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
                         }
+                    }
+
+                    // Reliable full-screen tap-to-exit overlay when in Zen Wallpaper Mode
+                    if (zenMode) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { zenMode = false })
+                                },
+                        )
                     }
 
                     // ── TOP CHROME: Drag Handle + Scrollable 9-Stage Bar + BG Cycler + FX Console ──
@@ -834,8 +823,10 @@ fun ExpandablePlayerSheet(
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .bounceClick {
+                                            val (nextRepeat, nextShuffle) = nextPlayMode(playerState.repeatMode, playerState.shuffle)
+                                            val (_, nextName) = modeMeta(nextRepeat, nextShuffle)
                                             app.player.cycleMode()
-                                            app.events.tryEmit("切换模式（当前：$modeName）")
+                                            app.events.tryEmit("播放模式：$nextName")
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1032,5 +1023,102 @@ fun ExpandablePlayerSheet(
             onEnterZenMode = { zenMode = true },
             onDismiss = { showConsole = false },
         )
+    }
+}
+
+/** Isolated mini-player lyric subtitle: only recomposes when the active lyric line changes. */
+@Composable
+private fun MiniPlayerLyricSubtitle(
+    lyrics: Lyrics,
+    position: () -> Long,
+    offsetMs: Long,
+    isPlaying: Boolean,
+    fallback: String,
+    accent: Color,
+) {
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    var activeIdx by remember(lyrics) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(lyrics, isPlaying) {
+        if (lyrics.lines.isEmpty()) {
+            activeIdx = -1
+            return@LaunchedEffect
+        }
+        while (true) {
+            val adj = (posGetter() + curOffset).coerceAtLeast(0L)
+            val idx = lyrics.lines.indexOfLast { it.startMs <= adj + 120 }
+            if (idx != activeIdx) activeIdx = idx
+            delay(if (isPlaying) 250L else 700L)
+        }
+    }
+
+    val activeLyric = lyrics.lines.getOrNull(activeIdx)?.text?.takeIf { it.isNotBlank() }
+    Text(
+        text = activeLyric ?: fallback,
+        color = if (activeLyric != null) accent else Color.White.copy(alpha = 0.65f),
+        fontSize = 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** Isolated vinyl/hologram lyric preview strip: only recomposes when the active lyric line changes. */
+@Composable
+private fun LiveLyricPreviewStrip(
+    lyrics: Lyrics,
+    position: () -> Long,
+    offsetMs: Long,
+    isPlaying: Boolean,
+    subMode: Int,
+    onClick: () -> Unit,
+) {
+    val posGetter by rememberUpdatedState(position)
+    val curOffset by rememberUpdatedState(offsetMs)
+    var activeIdx by remember(lyrics) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(lyrics, isPlaying) {
+        if (lyrics.lines.isEmpty()) {
+            activeIdx = -1
+            return@LaunchedEffect
+        }
+        while (true) {
+            val adj = (posGetter() + curOffset).coerceAtLeast(0L)
+            val idx = lyrics.lines.indexOfLast { it.startMs <= adj + 120 }
+            if (idx != activeIdx) activeIdx = idx
+            delay(if (isPlaying) 200L else 600L)
+        }
+    }
+
+    val curLine = lyrics.lines.getOrNull(activeIdx)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = curLine?.text ?: "轻触翻转 3D 全息 · 顶部可切换 9 种导演舞台",
+            color = Color.White.copy(alpha = 0.94f),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val sub = curLine?.secondaryLines(subMode)?.firstOrNull()
+            ?: lyrics.lines.getOrNull(activeIdx + 1)?.text
+        if (!sub.isNullOrBlank()) {
+            Text(
+                text = sub,
+                color = Color.White.copy(alpha = 0.52f),
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }

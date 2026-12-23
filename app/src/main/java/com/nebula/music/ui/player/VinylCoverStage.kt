@@ -50,8 +50,8 @@ import com.nebula.music.ui.fx.BarSpectrum
 import com.nebula.music.ui.fx.CircularSpectrum
 import com.nebula.music.ui.fx.ParticleField
 import com.nebula.music.ui.fx.SpectrumState
+import com.nebula.music.ui.fx.TiltState
 import com.nebula.music.ui.fx.WaveRibbon
-import com.nebula.music.ui.fx.rememberTilt
 import com.nebula.music.ui.theme.ArtColors
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
@@ -74,6 +74,7 @@ fun VinylCoverStage(
     isPlaying: Boolean,
     artColors: ArtColors,
     spectrum: SpectrumState,
+    tilt: TiltState,
     showVinyl: Boolean,
     vizMode: Int, // 0: Halo+Particles, 1: Neon Bars, 2: Wave Ribbon, 3: Off
     onToggleSide: () -> Unit,
@@ -150,6 +151,7 @@ fun VinylCoverStage(
                     coverUrl = coverUrl,
                     artColors = artColors,
                     spectrum = spectrum,
+                    tilt = tilt,
                     onTap = onToggleSide,
                     modifier = Modifier
                         .fillMaxSize()
@@ -374,10 +376,10 @@ private fun HolographicCoverFace(
     coverUrl: String?,
     artColors: ArtColors,
     spectrum: SpectrumState,
+    tilt: TiltState,
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tilt = rememberTilt(enabled = true)
     val scope = rememberCoroutineScope()
     val dragX = remember { Animatable(0f) }
     val dragY = remember { Animatable(0f) }

@@ -19,7 +19,9 @@ jobs:
           java-version: 21
           cache: gradle
 
-      - name: Configure Maven mirror, SDK licenses & debug keystore
+      - name: Configure Maven mirror, SDK licenses & signing keystore
+        env:
+          NEBULA_KEYSTORE_BASE64: ${{ secrets.NEBULA_KEYSTORE_BASE64 }}
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/mirror.init.gradle.kts <<'EOF'
@@ -40,19 +42,34 @@ jobs:
           if [ -n "$SDK_MGR" ]; then
             yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
           fi
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore ~/.android/debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$NEBULA_KEYSTORE_BASE64" ]; then
+            printf '%s' "$NEBULA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nebula-release.jks"
+            echo "NEBULA_KEYSTORE_PATH=$RUNNER_TEMP/nebula-release.jks" >> "$GITHUB_ENV"
+          else
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -noprompt \
+                -keystore ~/.android/debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
 
-      - name: Assemble Release APK
+      - name: Run Unit Tests & Assemble Release APK
+        env:
+          NEBULA_STORE_PASSWORD: ${{ secrets.NEBULA_STORE_PASSWORD }}
+          NEBULA_KEY_ALIAS: ${{ secrets.NEBULA_KEY_ALIAS }}
+          NEBULA_KEY_PASSWORD: ${{ secrets.NEBULA_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify APK Signature
+        run: |
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -1)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          "$APKSIGNER" verify --print-certs "$APK"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
