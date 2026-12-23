@@ -98,12 +98,13 @@ class TouchRippleController {
             )
         }
 
+        val sparkDrag = kotlin.math.exp(-3.6f * dt)
         for (k in 0 until sCap) {
             if (sLife[k] <= 0f) continue
             sx[k] += svx[k] * dt
             sy[k] += svy[k] * dt
-            svx[k] *= 0.94f
-            svy[k] *= 0.94f
+            svx[k] *= sparkDrag
+            svy[k] *= sparkDrag
             sLife[k] -= dt * 1.8f
             val l = sLife[k].coerceAtLeast(0f)
             drawCircle(Color.White.copy(alpha = l * 0.9f), radius = 2.4f * l, center = Offset(sx[k], sy[k]), blendMode = BlendMode.Plus)
@@ -171,18 +172,6 @@ fun InteractiveFxOverlay(
                     ),
                     blendMode = BlendMode.Plus,
                 )
-                // Center shock ring on punchy kicks
-                if (kick > 0.15f) {
-                    val ringProgress = 1f - spectrum.kickPulse
-                    val r = size.minDimension * (0.28f + ringProgress * 0.52f)
-                    drawCircle(
-                        color = artColors.accent.copy(alpha = (1f - ringProgress) * 0.24f * spectrum.drive.coerceAtMost(1.4f)),
-                        radius = r,
-                        center = center,
-                        style = Stroke(width = 2.5f + chorus * 3f),
-                        blendMode = BlendMode.Plus,
-                    )
-                }
             }
         }
     }

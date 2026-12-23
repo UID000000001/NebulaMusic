@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -84,6 +85,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -250,6 +252,7 @@ fun BeamsLyricStage(
     spectrum: SpectrumState,
     tilt: TiltState,
     onSeek: (Long) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     val posGetter by rememberUpdatedState(position)
@@ -260,36 +263,61 @@ fun BeamsLyricStage(
     val prevLine = lyrics.lines.getOrNull(idx - 1)
     val nextLine = lyrics.lines.getOrNull(idx + 1)
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        // Volumetric stage spotlight cones + dust motes + floor reflection
-        Canvas(Modifier.fillMaxSize()) {
-            spectrum.frame
-            val t = spectrum.elapsedSec
-            val wordRatio = curLine?.let { lineProgress(it, adjustedPos()) } ?: 0.5f
-            val vocal = (spectrum.vocal * spectrum.drive).coerceIn(0f, 1.8f)
-            val kick = (spectrum.kickPulse * spectrum.drive).coerceIn(0f, 1.5f)
-            val chorus = spectrum.chorusEnergy
-            val targetX = size.width * (0.20f + wordRatio * 0.60f) + tilt.x * 38f
-            val targetY = size.height * 0.52f
+    val smoothTargetX = remember { floatArrayOf(-1f) }
+    val lastBeamNanos = remember { longArrayOf(0L) }
 
-            // 3 volumetric spotlight trusses from ceiling
+    Box(modifier.fillMaxSize()) {
+        // Full-bleed volumetric stage spotlight cones + dust motes
+        Canvas(Modifier.fillMaxSize()) {
+            val now = spectrum.frame
+            val prevNanos = lastBeamNanos[0]
+            val dt = if (prevNanos == 0L) 0.016f else ((now - prevNanos) / 1e9f).coerceIn(0f, 0.05f)
+            lastBeamNanos[0] = now
+
+            val t = spectrum.elapsedSec
+            val topSafePx = contentPadding.calculateTopPadding().toPx()
+            val bottomSafePx = contentPadding.calculateBottomPadding().toPx()
+            val lampY = topSafePx + 10.dp.toPx()
+            val endY = size.height * 0.96f
+            val wordRatio = curLine?.let { lineProgress(it, adjustedPos()) } ?: 0.5f
+            val vocal = (spectrum.vocal * spectrum.drive).coerceIn(0f, 1.6f)
+            val kick = (spectrum.kickPulse * spectrum.drive).coerceIn(0f, 1.3f)
+            val chorus = spectrum.chorusEnergy
+            val rawTargetX = size.width * (0.20f + wordRatio * 0.60f) + tilt.x * 38f
+            val targetX = if (smoothTargetX[0] < 0f) {
+                rawTargetX
+            } else {
+                smoothTargetX[0] + (rawTargetX - smoothTargetX[0]) * (1f - kotlin.math.exp(-5.5f * dt))
+            }
+            smoothTargetX[0] = targetX
+            val targetY = topSafePx + (size.height - topSafePx - bottomSafePx).coerceAtLeast(1f) * 0.50f
+
+            // 3 album-art-driven volumetric spotlight trusses anchored right at the lamp lens center
+            val rightBeamColor = lerp(artColors.tertiary, artColors.accent, 0.50f)
             val rig = listOf(
-                Triple(size.width * 0.16f, artColors.primary, 0.25f),
+                Triple(size.width * 0.16f, artColors.primary, 0.26f),
                 Triple(size.width * 0.50f, artColors.accent, 0.36f),
-                Triple(size.width * 0.84f, Color(0xFF66F3FF), 0.24f),
+                Triple(size.width * 0.84f, rightBeamColor, 0.26f),
             )
+            val neck = 4.dp.toPx()
             rig.forEachIndexed { i, (originX, col, baseAlpha) ->
                 val sway = sin(t * (0.45f + i * 0.14f) + i * 1.6f) * size.width * 0.14f
                 val aimX = if (i == 1) targetX else targetX * 0.55f + (originX + sway) * 0.45f
-                val spread = size.width * (0.17f + vocal * 0.08f + chorus * 0.07f)
+                val spread = size.width * (0.17f + vocal * 0.065f + chorus * 0.06f)
+                val dx = aimX - originX
+                val dy = (endY - lampY).coerceAtLeast(1f)
+                val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+                // Unit vector perpendicular to beam axis so the narrow emitter neck stays centered on the lamp
+                val nx = -dy / len
+                val ny = dx / len
                 val beamPath = Path().apply {
-                    moveTo(originX - 10f, -20f)
-                    lineTo(originX + 10f, -20f)
-                    lineTo(aimX + spread, size.height * 0.92f)
-                    lineTo(aimX - spread, size.height * 0.92f)
+                    moveTo(originX - nx * neck, lampY - ny * neck)
+                    lineTo(originX + nx * neck, lampY + ny * neck)
+                    lineTo(aimX + spread, endY)
+                    lineTo(aimX - spread, endY)
                     close()
                 }
-                val alpha = (baseAlpha + vocal * 0.22f + kick * 0.14f + chorus * 0.18f).coerceAtMost(0.75f)
+                val alpha = (baseAlpha + vocal * 0.18f + kick * 0.10f + chorus * 0.16f).coerceAtMost(0.72f)
                 drawPath(
                     path = beamPath,
                     brush = Brush.verticalGradient(
@@ -297,20 +325,21 @@ fun BeamsLyricStage(
                         0.22f to col.copy(alpha = alpha * 0.65f),
                         0.68f to col.copy(alpha = alpha * 0.22f),
                         1.0f to Color.Transparent,
-                        startY = 0f,
-                        endY = size.height * 0.92f,
+                        startY = lampY,
+                        endY = endY,
                     ),
                     blendMode = BlendMode.Plus,
                 )
-                // Bright lamp lens flare at top truss
+                // Bright lamp lens flare centered exactly at the beam origin
+                val flareR = 46f + kick * 18f + vocal * 8f
                 drawCircle(
                     brush = Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.9f), col.copy(alpha = 0.4f), Color.Transparent),
-                        center = Offset(originX, 6f),
-                        radius = 48f + kick * 30f,
+                        listOf(Color.White.copy(alpha = 0.90f), col.copy(alpha = 0.45f), Color.Transparent),
+                        center = Offset(originX, lampY),
+                        radius = flareR,
                     ),
-                    radius = 48f + kick * 30f,
-                    center = Offset(originX, 6f),
+                    radius = flareR,
+                    center = Offset(originX, lampY),
                     blendMode = BlendMode.Plus,
                 )
             }
@@ -319,7 +348,7 @@ fun BeamsLyricStage(
             val spotRadius = size.width * (0.36f + vocal * 0.12f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(artColors.accent.copy(alpha = 0.30f + vocal * 0.20f), Color.Transparent),
+                    listOf(artColors.accent.copy(alpha = 0.28f + vocal * 0.18f), Color.Transparent),
                     center = Offset(targetX, targetY),
                     radius = spotRadius,
                 ),
@@ -343,73 +372,78 @@ fun BeamsLyricStage(
             }
         }
 
-        // Lit Lyrics Centerpiece
-        if (curLine == null) {
-            EmptyLyricPlaceholder(song, "舞台聚光已就绪 · 纯音乐", artColors.accent)
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (prevLine != null) {
-                    Text(
-                        text = prevLine.text,
-                        color = Color.White.copy(alpha = 0.26f),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clickable { onSeek((prevLine.startMs - offsetMs).coerceAtLeast(0L)) }
-                            .padding(bottom = 18.dp),
-                    )
-                }
-
-                AnimatedContent(
-                    targetState = idx,
-                    transitionSpec = {
-                        (fadeIn(tween(320)) + slideInVertically { it / 4 }) togetherWith
-                            (fadeOut(tween(240)) + slideOutVertically { -it / 4 })
-                    },
-                    label = "beams_line",
-                ) { targetIdx ->
-                    val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        KaraokeSweptText(
-                            line = ln,
-                            position = adjustedPos,
-                            frame = { spectrum.frame },
-                            accent = artColors.accent,
-                            fontSize = 31,
-                            modifier = Modifier.fillMaxWidth(),
+        // Lit Lyrics Centerpiece framed within safe chrome insets
+        Box(
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (curLine == null) {
+                EmptyLyricPlaceholder(song, "舞台聚光已就绪 · 纯音乐", artColors.accent)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (prevLine != null) {
+                        Text(
+                            text = prevLine.text,
+                            color = Color.White.copy(alpha = 0.26f),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clickable { onSeek((prevLine.startMs - offsetMs).coerceAtLeast(0L)) }
+                                .padding(bottom = 18.dp),
                         )
-                        ln.secondaryLines(subMode).forEach { sub ->
-                            Text(
-                                text = sub,
-                                color = Color.White.copy(alpha = 0.76f),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 8.dp),
+                    }
+
+                    AnimatedContent(
+                        targetState = idx,
+                        transitionSpec = {
+                            (fadeIn(tween(320)) + slideInVertically { it / 4 }) togetherWith
+                                (fadeOut(tween(240)) + slideOutVertically { -it / 4 })
+                        },
+                        label = "beams_line",
+                    ) { targetIdx ->
+                        val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            KaraokeSweptText(
+                                line = ln,
+                                position = adjustedPos,
+                                frame = { spectrum.frame },
+                                accent = artColors.accent,
+                                fontSize = 31,
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                            ln.secondaryLines(subMode).forEach { sub ->
+                                Text(
+                                    text = sub,
+                                    color = Color.White.copy(alpha = 0.76f),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
                         }
                     }
-                }
 
-                if (nextLine != null) {
-                    Text(
-                        text = nextLine.text,
-                        color = Color.White.copy(alpha = 0.34f),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clickable { onSeek((nextLine.startMs - offsetMs).coerceAtLeast(0L)) }
-                            .padding(top = 20.dp),
-                    )
+                    if (nextLine != null) {
+                        Text(
+                            text = nextLine.text,
+                            color = Color.White.copy(alpha = 0.34f),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clickable { onSeek((nextLine.startMs - offsetMs).coerceAtLeast(0L)) }
+                                .padding(top = 20.dp),
+                        )
+                    }
                 }
             }
         }
@@ -417,7 +451,7 @@ fun BeamsLyricStage(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════
-// STAGE 2: 雾笺雨窗 (RAIN_FOG) — Gyro-Gravity Raindrops on Fogged Neon Night Window
+// STAGE 2: 雾笺雨窗 (RAIN_FOG) — Gyro-Gravity Raindrops on Seamless Neon Night Window
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 private class RainSimulation(private val count: Int = 68) {
     val x = FloatArray(count) { Random.nextFloat() }
@@ -457,6 +491,7 @@ fun RainFogLyricStage(
     artColors: ArtColors,
     spectrum: SpectrumState,
     tilt: TiltState,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     val posGetter by rememberUpdatedState(position)
@@ -467,8 +502,8 @@ fun RainFogLyricStage(
     val nextLine = lyrics.lines.getOrNull(idx + 1)
     val sim = remember { RainSimulation(72) }
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        // City bokeh lights behind fogged bus glass + frosted condensation + gyro-gravity droplets
+    Box(modifier.fillMaxSize()) {
+        // Seamless full-bleed city bokeh lights + gyro-gravity raindrops (no mid-screen white box seam)
         Canvas(Modifier.fillMaxSize()) {
             val now = spectrum.frame
             sim.step(now, tilt.x, spectrum.vocal * spectrum.drive, spectrum.kickPulse * spectrum.drive, spectrum.chorusEnergy)
@@ -482,7 +517,7 @@ fun RainFogLyricStage(
                 val col = bokehColors[b % bokehColors.size]
                 drawCircle(
                     brush = Brush.radialGradient(
-                        listOf(col.copy(alpha = 0.24f), col.copy(alpha = 0.08f), Color.Transparent),
+                        listOf(col.copy(alpha = 0.22f), col.copy(alpha = 0.06f), Color.Transparent),
                         center = Offset(bx, by),
                         radius = rad,
                     ),
@@ -491,17 +526,6 @@ fun RainFogLyricStage(
                     blendMode = BlendMode.Screen,
                 )
             }
-
-            // Frosted mist condensation veil (clears slightly in center where lyric is "finger-traced")
-            drawRect(
-                brush = Brush.radialGradient(
-                    0.0f to Color.White.copy(alpha = 0.03f),
-                    0.55f to Color.White.copy(alpha = 0.10f),
-                    1.0f to Color(0xFFCBD9F0).copy(alpha = 0.18f),
-                    center = center,
-                    radius = size.maxDimension * 0.65f,
-                ),
-            )
 
             // Physics raindrops & condensation trails sliding under phone tilt gravity
             for (i in sim.x.indices) {
@@ -513,7 +537,7 @@ fun RainFogLyricStage(
                 if (rad > 5f) {
                     drawLine(
                         brush = Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.White.copy(alpha = 0.18f)),
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.16f)),
                             startY = py - tLen,
                             endY = py,
                         ),
@@ -542,58 +566,63 @@ fun RainFogLyricStage(
             }
         }
 
-        // Misty finger-traced lyric text card
-        if (curLine == null) {
-            EmptyLyricPlaceholder(song, "夜雨凝雾 · 倾斜手机可改变雨滴流向", artColors.accent)
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "RAINY WINDOW · 倾斜手机牵引雨珠",
-                    color = Color.White.copy(alpha = 0.42f),
-                    fontSize = 10.sp,
-                    letterSpacing = 2.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(bottom = 22.dp),
-                )
-                AnimatedContent(
-                    targetState = idx,
-                    transitionSpec = { fadeIn(tween(450)) togetherWith fadeOut(tween(350)) },
-                    label = "rain_line",
-                ) { targetIdx ->
-                    val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        KaraokeSweptText(
-                            line = ln,
-                            position = adjustedPos,
-                            frame = { spectrum.frame },
-                            accent = Color(0xFF9BE7FF),
-                            fontSize = 30,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        ln.secondaryLines(subMode).forEach { sub ->
-                            Text(
-                                text = sub,
-                                color = Color(0xFFD8F3FF).copy(alpha = 0.78f),
-                                fontSize = 14.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 8.dp),
+        // Rainy-window lyric centerpiece framed within safe chrome insets
+        Box(
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (curLine == null) {
+                EmptyLyricPlaceholder(song, "夜雨凝雾 · 倾斜手机可改变雨滴流向", artColors.accent)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "RAINY WINDOW · 倾斜手机牵引雨珠",
+                        color = Color.White.copy(alpha = 0.42f),
+                        fontSize = 10.sp,
+                        letterSpacing = 2.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 22.dp),
+                    )
+                    AnimatedContent(
+                        targetState = idx,
+                        transitionSpec = { fadeIn(tween(450)) togetherWith fadeOut(tween(350)) },
+                        label = "rain_line",
+                    ) { targetIdx ->
+                        val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            KaraokeSweptText(
+                                line = ln,
+                                position = adjustedPos,
+                                frame = { spectrum.frame },
+                                accent = Color(0xFF9BE7FF),
+                                fontSize = 30,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                            ln.secondaryLines(subMode).forEach { sub ->
+                                Text(
+                                    text = sub,
+                                    color = Color(0xFFD8F3FF).copy(alpha = 0.78f),
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
                         }
                     }
-                }
-                if (nextLine != null) {
-                    Text(
-                        text = nextLine.text,
-                        color = Color.White.copy(alpha = 0.30f),
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 24.dp),
-                    )
+                    if (nextLine != null) {
+                        Text(
+                            text = nextLine.text,
+                            color = Color.White.copy(alpha = 0.30f),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 24.dp),
+                        )
+                    }
                 }
             }
         }
@@ -645,8 +674,8 @@ private class HanabiEngine {
             }
         }
 
-        // Occasional ambient chrysanthemum even on soft passages
-        if (Random.nextFloat() < 0.025f * spectrum.drive) {
+        // Occasional ambient chrysanthemum even on soft passages (frame-rate-independent)
+        if (Random.nextFloat() < 1.35f * dt * spectrum.drive) {
             launchBurst(
                 cx = 0.15f + Random.nextFloat() * 0.7f,
                 cy = 0.15f + Random.nextFloat() * 0.5f,
@@ -656,6 +685,7 @@ private class HanabiEngine {
             )
         }
 
+        val drag = kotlin.math.exp(-2.1f * dt)
         for (i in 0 until cap) {
             if (life[i] <= 0f) continue
             val prevX = x[i] * size.width
@@ -663,8 +693,8 @@ private class HanabiEngine {
             x[i] += vx[i] * dt
             y[i] += vy[i] * dt
             vy[i] += 0.24f * dt // gravity arc
-            vx[i] *= 0.965f
-            vy[i] *= 0.965f
+            vx[i] *= drag
+            vy[i] *= drag
             life[i] -= dt * 0.72f
             val l = life[i].coerceAtLeast(0f)
             val cx = x[i] * size.width
@@ -710,6 +740,7 @@ fun HanabiLyricStage(
     subMode: Int,
     artColors: ArtColors,
     spectrum: SpectrumState,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     val posGetter by rememberUpdatedState(position)
@@ -733,83 +764,88 @@ fun HanabiLyricStage(
         )
     }
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
             engine.stepAndDraw(this, spectrum, palette)
         }
 
-        if (curLine == null) {
-            EmptyLyricPlaceholder(song, "花火绽放 · 随鼓点升空", artColors.accent)
-        } else {
-            AnimatedContent(
-                targetState = idx,
-                transitionSpec = {
-                    (scaleIn(initialScale = 0.78f, animationSpec = spring(0.55f, Spring.StiffnessMediumLow)) + fadeIn(tween(220))) togetherWith
-                        (scaleOut(targetScale = 1.12f, animationSpec = tween(220)) + fadeOut(tween(180)))
-                },
-                label = "hanabi_card",
-            ) { targetIdx ->
-                val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
-                val blockCol = palette[targetIdx % palette.size]
-                val tiltDeg = if (targetIdx % 2 == 0) -2.2f else 2.2f
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                        .graphicsLayer {
-                            spectrum.frame
-                            rotationZ = tiltDeg
-                            val pop = 1f + spectrum.kickPulse * 0.04f * spectrum.drive
-                            scaleX = pop; scaleY = pop
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    // Punchy Japanese PV tag ribbon
-                    Box(
+        Box(
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (curLine == null) {
+                EmptyLyricPlaceholder(song, "花火绽放 · 随鼓点升空", artColors.accent)
+            } else {
+                AnimatedContent(
+                    targetState = idx,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 0.78f, animationSpec = spring(0.55f, Spring.StiffnessMediumLow)) + fadeIn(tween(220))) togetherWith
+                            (scaleOut(targetScale = 1.12f, animationSpec = tween(220)) + fadeOut(tween(180)))
+                    },
+                    label = "hanabi_card",
+                ) { targetIdx ->
+                    val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
+                    val blockCol = palette[targetIdx % palette.size]
+                    val tiltDeg = if (targetIdx % 2 == 0) -2.2f else 2.2f
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(blockCol)
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .graphicsLayer {
+                                spectrum.frame
+                                rotationZ = tiltDeg
+                                val pop = 1f + spectrum.kickPulse * 0.028f * spectrum.drive.coerceAtMost(1.35f)
+                                scaleX = pop; scaleY = pop
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(
-                            text = "✦ SCENE %02d".format(targetIdx + 1),
-                            color = Color(0xFF0A0812),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.6.sp,
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    // Crisp kinetic color-bordered lyric block
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0x8A0D0A18))
-                            .border(2.dp, blockCol.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 22.dp, vertical = 18.dp),
-                    ) {
-                        KaraokeSweptText(
-                            line = ln,
-                            position = adjustedPos,
-                            frame = { spectrum.frame },
-                            accent = blockCol,
-                            fontSize = 29,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    ln.secondaryLines(subMode).forEach { sub ->
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = sub,
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
+                        // Punchy Japanese PV tag ribbon
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.42f))
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                        )
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(blockCol)
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "✦ SCENE %02d".format(targetIdx + 1),
+                                color = Color(0xFF0A0812),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.6.sp,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        // Crisp kinetic color-bordered lyric block
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0x8A0D0A18))
+                                .border(2.dp, blockCol.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 22.dp, vertical = 18.dp),
+                        ) {
+                            KaraokeSweptText(
+                                line = ln,
+                                position = adjustedPos,
+                                frame = { spectrum.frame },
+                                accent = blockCol,
+                                fontSize = 29,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        ln.secondaryLines(subMode).forEach { sub ->
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = sub,
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -875,6 +911,7 @@ fun ClockworkLyricStage(
     subMode: Int,
     artColors: ArtColors,
     spectrum: SpectrumState,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     val posGetter by rememberUpdatedState(position)
@@ -885,13 +922,16 @@ fun ClockworkLyricStage(
     val prevLine = lyrics.lines.getOrNull(idx - 1)
     val nextLine = lyrics.lines.getOrNull(idx + 1)
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
             spectrum.frame
             val t = spectrum.elapsedSec
-            val kick = (spectrum.kickPulse * spectrum.drive).coerceIn(0f, 1.4f)
-            val mainCenter = Offset(size.width * 0.08f, size.height * 0.50f)
-            val bigR = size.minDimension * (0.48f + kick * 0.018f)
+            val topPx = contentPadding.calculateTopPadding().toPx()
+            val bottomPx = contentPadding.calculateBottomPadding().toPx()
+            val stageCenterY = topPx + (size.height - topPx - bottomPx).coerceAtLeast(1f) * 0.50f
+            val kick = (spectrum.kickPulse * spectrum.drive).coerceIn(0f, 1.3f)
+            val mainCenter = Offset(size.width * 0.08f, stageCenterY)
+            val bigR = size.minDimension * (0.48f + spectrum.bass * 0.008f)
 
             // Astrolabe outer degree tick dial
             drawCircle(artColors.accent.copy(alpha = 0.22f), radius = bigR * 1.18f, center = mainCenter, style = Stroke(1.5f))
@@ -942,92 +982,97 @@ fun ClockworkLyricStage(
             )
 
             // Escapement Pendulum sweeping at top-right
-            val pivot = Offset(size.width * 0.82f, size.height * 0.04f)
+            val pivot = Offset(size.width * 0.82f, topPx + 12.dp.toPx())
             val swing = sin(t * 2.2f) * 20f
             rotate(swing, pivot) {
-                val bob = Offset(pivot.x, pivot.y + size.height * 0.24f)
+                val bob = Offset(pivot.x, pivot.y + size.height * 0.16f)
                 drawLine(Color.White.copy(alpha = 0.35f), pivot, bob, strokeWidth = 2f)
-                drawCircle(artColors.accent.copy(alpha = 0.35f + kick * 0.4f), radius = 22f + kick * 10f, center = bob, blendMode = BlendMode.Plus)
+                drawCircle(artColors.accent.copy(alpha = 0.32f + kick * 0.34f), radius = 22f + kick * 9f, center = bob, blendMode = BlendMode.Plus)
                 drawCircle(Color(0xFFFFE5A8), radius = 11f, center = bob, style = Stroke(2.2f))
             }
 
-            // Drumhead acoustic pulse ring around gear core on kick hits
-            if (kick > 0.08f) {
+            // Smooth monotonic outward drumhead pulse ring around gear core on kick hits
+            if (spectrum.kickWaveAlpha > 0.01f) {
                 drawCircle(
-                    color = artColors.accent.copy(alpha = kick * 0.45f),
-                    radius = bigR * (0.5f + (1f - spectrum.kickPulse) * 0.95f),
+                    color = artColors.accent.copy(alpha = (spectrum.kickWaveAlpha * 0.52f * spectrum.drive).coerceIn(0f, 0.55f)),
+                    radius = bigR * (0.48f + spectrum.kickWave * 0.98f),
                     center = mainCenter,
-                    style = Stroke(3f),
+                    style = Stroke(2.8f),
                     blendMode = BlendMode.Plus,
                 )
             }
         }
 
-        // Right-aligned orbital lyric column
-        if (curLine == null) {
-            EmptyLyricPlaceholder(song, "时计齿轮 · 随律动啮合运转", artColors.accent)
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 52.dp, end = 24.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                ChronographTimeLabel(
-                    position = adjustedPos,
-                    modifier = Modifier.padding(bottom = 16.dp),
-                )
-                if (prevLine != null) {
-                    Text(
-                        text = prevLine.text,
-                        color = Color.White.copy(alpha = 0.26f),
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(bottom = 14.dp),
+        // Right-aligned orbital lyric column framed within safe chrome insets
+        Box(
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (curLine == null) {
+                EmptyLyricPlaceholder(song, "时计齿轮 · 随律动啮合运转", artColors.accent)
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 52.dp, end = 24.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    ChronographTimeLabel(
+                        position = adjustedPos,
+                        modifier = Modifier.padding(bottom = 16.dp),
                     )
-                }
-                AnimatedContent(
-                    targetState = idx,
-                    transitionSpec = {
-                        (fadeIn(tween(280)) + slideInVertically { it / 3 }) togetherWith
-                            (fadeOut(tween(200)) + slideOutVertically { -it / 3 })
-                    },
-                    label = "clockwork_line",
-                ) { targetIdx ->
-                    val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
-                    Column(horizontalAlignment = Alignment.End) {
-                        KaraokeSweptText(
-                            line = ln,
-                            position = adjustedPos,
-                            frame = { spectrum.frame },
-                            accent = Color(0xFFFFD88A),
-                            fontSize = 29,
+                    if (prevLine != null) {
+                        Text(
+                            text = prevLine.text,
+                            color = Color.White.copy(alpha = 0.26f),
+                            fontSize = 15.sp,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 14.dp),
                         )
-                        ln.secondaryLines(subMode).forEach { sub ->
-                            Text(
-                                text = sub,
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 14.sp,
+                    }
+                    AnimatedContent(
+                        targetState = idx,
+                        transitionSpec = {
+                            (fadeIn(tween(280)) + slideInVertically { it / 3 }) togetherWith
+                                (fadeOut(tween(200)) + slideOutVertically { -it / 3 })
+                        },
+                        label = "clockwork_line",
+                    ) { targetIdx ->
+                        val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
+                        Column(horizontalAlignment = Alignment.End) {
+                            KaraokeSweptText(
+                                line = ln,
+                                position = adjustedPos,
+                                frame = { spectrum.frame },
+                                accent = Color(0xFFFFD88A),
+                                fontSize = 29,
                                 textAlign = TextAlign.End,
-                                modifier = Modifier.padding(top = 8.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                            ln.secondaryLines(subMode).forEach { sub ->
+                                Text(
+                                    text = sub,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
                         }
                     }
-                }
-                if (nextLine != null) {
-                    Text(
-                        text = nextLine.text,
-                        color = Color.White.copy(alpha = 0.34f),
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 16.dp),
-                    )
+                    if (nextLine != null) {
+                        Text(
+                            text = nextLine.text,
+                            color = Color.White.copy(alpha = 0.34f),
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1037,6 +1082,14 @@ fun ClockworkLyricStage(
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 // STAGE 5: 浮名巨幕 (TYPOGRAPHY) — Kinetic Editorial Poster / Tilt Perspective Motion Graphics
 // ═══════════════════════════════════════════════════════════════════════════════════════════
+/** Adaptive watermark font size so editorial poster background typography never clips off-screen. */
+internal fun typographyWatermarkSizeSp(textLength: Int): Int = when {
+    textLength <= 6 -> 60
+    textLength <= 14 -> 46
+    textLength <= 24 -> 36
+    else -> 28
+}
+
 @Composable
 fun TypographyLyricStage(
     song: Song,
@@ -1048,6 +1101,7 @@ fun TypographyLyricStage(
     spectrum: SpectrumState,
     tilt: TiltState,
     inChorus: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     val posGetter by rememberUpdatedState(position)
@@ -1058,25 +1112,30 @@ fun TypographyLyricStage(
     val nextLine = lyrics.lines.getOrNull(idx + 1)
 
     Box(modifier.fillMaxSize()) {
-        // Editorial Swiss/Japanese Poster Frame + Corner Registration Marks + Live Telemetry
+        // Editorial Swiss/Japanese Poster Frame + Corner Registration Marks + Live Accent Slash
         Canvas(Modifier.fillMaxSize()) {
             spectrum.frame
+            val topPx = contentPadding.calculateTopPadding().toPx()
+            val bottomPx = contentPadding.calculateBottomPadding().toPx()
             val pad = 18.dp.toPx()
             val cLen = 18.dp.toPx()
+            val frameTop = topPx + pad
+            val frameBottom = (size.height - bottomPx - pad).coerceAtLeast(frameTop + 100f)
             val rimCol = Color.White.copy(alpha = 0.28f + spectrum.kickPulse * 0.35f)
-            // 4 corner registration crosshairs
+            // 4 corner registration crosshairs framing the safe stage area
             val corners = listOf(
-                Offset(pad, pad) to Pair(Offset(1f, 0f), Offset(0f, 1f)),
-                Offset(size.width - pad, pad) to Pair(Offset(-1f, 0f), Offset(0f, 1f)),
-                Offset(pad, size.height - pad) to Pair(Offset(1f, 0f), Offset(0f, -1f)),
-                Offset(size.width - pad, size.height - pad) to Pair(Offset(-1f, 0f), Offset(0f, -1f)),
+                Offset(pad, frameTop) to Pair(Offset(1f, 0f), Offset(0f, 1f)),
+                Offset(size.width - pad, frameTop) to Pair(Offset(-1f, 0f), Offset(0f, 1f)),
+                Offset(pad, frameBottom) to Pair(Offset(1f, 0f), Offset(0f, -1f)),
+                Offset(size.width - pad, frameBottom) to Pair(Offset(-1f, 0f), Offset(0f, -1f)),
             )
             corners.forEach { (pt, dirs) ->
                 drawLine(rimCol, pt, Offset(pt.x + dirs.first.x * cLen, pt.y + dirs.first.y * cLen), 2f)
                 drawLine(rimCol, pt, Offset(pt.x + dirs.second.x * cLen, pt.y + dirs.second.y * cLen), 2f)
             }
             // Diagonal editorial color accent slash reacting to bass
-            val slashY = size.height * (0.56f + sin(spectrum.elapsedSec * 0.5f) * 0.04f)
+            val midY = (frameTop + frameBottom) * 0.5f
+            val slashY = midY + (frameBottom - frameTop) * (0.06f + sin(spectrum.elapsedSec * 0.5f) * 0.04f)
             drawLine(
                 brush = Brush.horizontalGradient(listOf(Color.Transparent, artColors.accent.copy(alpha = 0.65f), Color.Transparent)),
                 start = Offset(0f, slashY - 26f),
@@ -1086,120 +1145,126 @@ fun TypographyLyricStage(
             )
         }
 
-        // Giant Bleed Background Watermark Text (tilted in 3D space!)
-        if (curLine != null) {
-            Text(
-                text = curLine.text.uppercase(),
-                color = artColors.accent,
-                fontSize = 84.sp,
-                lineHeight = 82.sp,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                maxLines = 3,
-                softWrap = true,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        spectrum.frame
-                        alpha = (0.13f + spectrum.vocal * 0.08f).coerceIn(0f, 1f)
-                        rotationZ = -10f + tilt.x * 5f
-                        rotationY = tilt.x * 12f
-                        scaleX = 1.22f + spectrum.bass * 0.06f
-                        scaleY = 1.22f + spectrum.bass * 0.06f
-                        cameraDistance = 12f * density
-                    },
-            )
-        }
-
-        // Top-Left & Bottom-Right Editorial Metadata Stamps
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp, vertical = 22.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "NO.%03d // ${song.artistText.uppercase()}".format(idx + 1),
-                color = Color.White.copy(alpha = 0.55f),
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (inChorus) "★ CLIMAX" else "KINETIC MG",
-                color = artColors.accent,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Black,
-            )
-        }
-
-        // Foreground Kinetic Active Line + Tilted Next Line
-        if (curLine == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyLyricPlaceholder(song, "浮名巨幕 · 电影级动态排版", artColors.accent)
+        Box(Modifier.fillMaxSize().padding(contentPadding)) {
+            // Adaptive-size background watermark text — fits cleanly inside poster bounds without clipping!
+            if (curLine != null) {
+                val wmSize = typographyWatermarkSizeSp(curLine.text.length)
+                Text(
+                    text = curLine.text.uppercase(),
+                    color = artColors.accent,
+                    fontSize = wmSize.sp,
+                    lineHeight = (wmSize * 1.18f).sp,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = true,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 20.dp)
+                        .graphicsLayer {
+                            spectrum.frame
+                            alpha = (0.13f + spectrum.vocal * 0.08f).coerceIn(0f, 1f)
+                            rotationZ = -4f + tilt.x * 2.5f
+                            rotationY = tilt.x * 10f
+                            scaleX = 1.0f + spectrum.bass * 0.04f
+                            scaleY = 1.0f + spectrum.bass * 0.04f
+                            cameraDistance = 12f * density
+                        },
+                )
             }
-        } else {
-            Column(
+
+            // Top-Left & Top-Right Editorial Metadata Stamps
+            Row(
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 26.dp)
-                    .graphicsLayer {
-                        rotationY = tilt.x * 10f
-                        rotationX = -tilt.y * 8f
-                        cameraDistance = 14f * density
-                    },
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AnimatedContent(
-                    targetState = idx,
-                    transitionSpec = {
-                        (fadeIn(tween(220)) + slideInVertically { it / 2 }) togetherWith
-                            (fadeOut(tween(180)) + slideOutVertically { -it / 2 })
-                    },
-                    label = "typo_line",
-                ) { targetIdx ->
-                    val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
-                    Column {
-                        KaraokeSweptText(
-                            line = ln,
-                            position = adjustedPos,
-                            frame = { spectrum.frame },
-                            accent = artColors.accent,
-                            fontSize = 36,
-                            textAlign = TextAlign.Start,
-                            letterSpacing = -0.6f,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        ln.secondaryLines(subMode).forEach { sub ->
-                            Text(
-                                text = sub,
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 10.dp),
+                Text(
+                    text = "NO.%03d // ${song.artistText.uppercase()}".format(idx + 1),
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (inChorus) "★ CLIMAX" else "KINETIC MG",
+                    color = artColors.accent,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                )
+            }
+
+            // Foreground Kinetic Active Line + Tilted Next Line
+            if (curLine == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyLyricPlaceholder(song, "浮名巨幕 · 电影级动态排版", artColors.accent)
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp)
+                        .graphicsLayer {
+                            rotationY = tilt.x * 10f
+                            rotationX = -tilt.y * 8f
+                            cameraDistance = 14f * density
+                        },
+                ) {
+                    AnimatedContent(
+                        targetState = idx,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + slideInVertically { it / 2 }) togetherWith
+                                (fadeOut(tween(180)) + slideOutVertically { -it / 2 })
+                        },
+                        label = "typo_line",
+                    ) { targetIdx ->
+                        val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
+                        Column {
+                            KaraokeSweptText(
+                                line = ln,
+                                position = adjustedPos,
+                                frame = { spectrum.frame },
+                                accent = artColors.accent,
+                                fontSize = 34,
+                                textAlign = TextAlign.Start,
+                                letterSpacing = -0.5f,
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                            ln.secondaryLines(subMode).forEach { sub ->
+                                Text(
+                                    text = sub,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 10.dp),
+                                )
+                            }
                         }
                     }
-                }
 
-                if (nextLine != null) {
-                    Spacer(Modifier.height(28.dp))
-                    Text(
-                        text = "NEXT → ${nextLine.text}",
-                        color = Color.White.copy(alpha = 0.38f),
-                        fontSize = 14.sp,
-                        fontStyle = FontStyle.Italic,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.graphicsLayer { rotationZ = -3.5f },
-                    )
+                    if (nextLine != null) {
+                        Spacer(Modifier.height(24.dp))
+                        Text(
+                            text = "NEXT → ${nextLine.text}",
+                            color = Color.White.copy(alpha = 0.38f),
+                            fontSize = 14.sp,
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer { rotationZ = -2.5f },
+                        )
+                    }
                 }
             }
         }
@@ -1217,6 +1282,7 @@ uniform float iVocal;
 uniform float iTreble;
 uniform float iChorus;
 uniform float2 iTilt;
+uniform float iCenterY;
 uniform float3 c0;
 uniform float3 c1;
 uniform float3 c2;
@@ -1233,7 +1299,7 @@ half4 main(float2 fragCoord) {
     float2 safeRes = max(iResolution, float2(1.0));
     float2 uv = fragCoord / safeRes;
     float aspect = safeRes.x / safeRes.y;
-    float2 p = (uv - 0.5) * float2(aspect, 1.0) - iTilt * 0.08;
+    float2 p = (uv - float2(0.5, iCenterY)) * float2(aspect, 1.0) - iTilt * 0.08;
     float r = length(p);
     float ang = atan(p.y, p.x);
 
@@ -1282,6 +1348,7 @@ fun BlackholeLyricStage(
     spectrum: SpectrumState,
     tilt: TiltState,
     inChorus: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     val posGetter by rememberUpdatedState(position)
@@ -1290,16 +1357,19 @@ fun BlackholeLyricStage(
     val idx = rememberActiveLyricIndex(lyrics, position, offsetMs)
     val curLine = lyrics.lines.getOrNull(idx)
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(modifier.fillMaxSize()) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            BlackholeAgslLayer(artColors, spectrum, tilt)
+            BlackholeAgslLayer(artColors, spectrum, tilt, contentPadding)
         } else {
-            BlackholeCanvasFallback(artColors, spectrum)
+            BlackholeCanvasFallback(artColors, spectrum, contentPadding)
         }
 
         // Orbiting relativistic sparks spiralling into the singularity
         Canvas(Modifier.fillMaxSize()) {
             spectrum.frame
+            val topPx = contentPadding.calculateTopPadding().toPx()
+            val bottomPx = contentPadding.calculateBottomPadding().toPx()
+            val centerY = topPx + (size.height - topPx - bottomPx).coerceAtLeast(1f) * 0.5f
             val t = spectrum.elapsedSec
             val minD = size.minDimension
             for (i in 0 until 40) {
@@ -1307,7 +1377,7 @@ fun BlackholeLyricStage(
                 val rad = minD * (0.48f * (1f - phase) + 0.14f)
                 val ang = phase * 9.5f + i * 1.618f
                 val px = center.x + cos(ang) * rad
-                val py = center.y + sin(ang) * rad * 0.44f
+                val py = centerY + sin(ang) * rad * 0.44f
                 val a = sin(phase * PI.toFloat()) * (0.55f + spectrum.treble * 0.45f)
                 drawCircle(
                     color = lerp(artColors.accent, Color.White, phase).copy(alpha = a.coerceIn(0f, 1f)),
@@ -1319,48 +1389,53 @@ fun BlackholeLyricStage(
         }
 
         // Event-horizon illuminated lyrics floating across the singularity
-        if (curLine == null) {
-            EmptyLyricPlaceholder(song, "黑洞视界 · 引力透镜奇点共振", artColors.accent)
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = if (inChorus) "EVENT HORIZON · SINGULARITY OVERDRIVE" else "GRAVITATIONAL LENSING · 奇点共振",
-                    color = artColors.accent.copy(alpha = 0.80f),
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 2.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 18.dp),
-                )
-                AnimatedContent(
-                    targetState = idx,
-                    transitionSpec = {
-                        (fadeIn(tween(340)) + scaleIn(initialScale = 0.90f)) togetherWith
-                            (fadeOut(tween(240)) + scaleOut(targetScale = 1.08f))
-                    },
-                    label = "bh_line",
-                ) { targetIdx ->
-                    val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        KaraokeSweptText(
-                            line = ln,
-                            position = adjustedPos,
-                            frame = { spectrum.frame },
-                            accent = artColors.accent,
-                            fontSize = 30,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        ln.secondaryLines(subMode).forEach { sub ->
-                            Text(
-                                text = sub,
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 14.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 8.dp),
+        Box(
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (curLine == null) {
+                EmptyLyricPlaceholder(song, "黑洞视界 · 引力透镜奇点共振", artColors.accent)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = if (inChorus) "EVENT HORIZON · SINGULARITY OVERDRIVE" else "GRAVITATIONAL LENSING · 奇点共振",
+                        color = artColors.accent.copy(alpha = 0.80f),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 2.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 18.dp),
+                    )
+                    AnimatedContent(
+                        targetState = idx,
+                        transitionSpec = {
+                            (fadeIn(tween(340)) + scaleIn(initialScale = 0.90f)) togetherWith
+                                (fadeOut(tween(240)) + scaleOut(targetScale = 1.08f))
+                        },
+                        label = "bh_line",
+                    ) { targetIdx ->
+                        val ln = lyrics.lines.getOrNull(targetIdx) ?: curLine
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            KaraokeSweptText(
+                                line = ln,
+                                position = adjustedPos,
+                                frame = { spectrum.frame },
+                                accent = artColors.accent,
+                                fontSize = 30,
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                            ln.secondaryLines(subMode).forEach { sub ->
+                                Text(
+                                    text = sub,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1371,16 +1446,25 @@ fun BlackholeLyricStage(
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
-private fun BlackholeAgslLayer(artColors: ArtColors, spectrum: SpectrumState, tilt: TiltState) {
+private fun BlackholeAgslLayer(
+    artColors: ArtColors,
+    spectrum: SpectrumState,
+    tilt: TiltState,
+    contentPadding: PaddingValues,
+) {
     val shader = remember { runCatching { RuntimeShader(BLACKHOLE_SHADER) }.getOrNull() }
     if (shader == null) {
-        BlackholeCanvasFallback(artColors, spectrum)
+        BlackholeCanvasFallback(artColors, spectrum, contentPadding)
         return
     }
     val brush = remember(shader) { ShaderBrush(shader) }
     val scale = 2.5f
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
+        val fullH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val topPx = with(density) { contentPadding.calculateTopPadding().toPx() }
+        val bottomPx = with(density) { contentPadding.calculateBottomPadding().toPx() }
+        val centerYFrac = ((topPx + (fullH - topPx - bottomPx) * 0.5f) / fullH).coerceIn(0.32f, 0.68f)
         val w = (constraints.maxWidth / scale).coerceAtLeast(1f)
         val h = (constraints.maxHeight / scale).coerceAtLeast(1f)
         Canvas(
@@ -1401,6 +1485,7 @@ private fun BlackholeAgslLayer(artColors: ArtColors, spectrum: SpectrumState, ti
             shader.setFloatUniform("iTreble", (spectrum.treble * spectrum.drive).coerceIn(0f, 2f))
             shader.setFloatUniform("iChorus", spectrum.chorusEnergy)
             shader.setFloatUniform("iTilt", tilt.x, tilt.y)
+            shader.setFloatUniform("iCenterY", centerYFrac)
             shader.setFloatUniform("c0", artColors.primary.red, artColors.primary.green, artColors.primary.blue)
             shader.setFloatUniform("c1", artColors.secondary.red, artColors.secondary.green, artColors.secondary.blue)
             shader.setFloatUniform("c2", artColors.accent.red, artColors.accent.green, artColors.accent.blue)
@@ -1410,21 +1495,28 @@ private fun BlackholeAgslLayer(artColors: ArtColors, spectrum: SpectrumState, ti
 }
 
 @Composable
-private fun BlackholeCanvasFallback(artColors: ArtColors, spectrum: SpectrumState) {
+private fun BlackholeCanvasFallback(
+    artColors: ArtColors,
+    spectrum: SpectrumState,
+    contentPadding: PaddingValues,
+) {
     Canvas(Modifier.fillMaxSize()) {
         spectrum.frame
+        val topPx = contentPadding.calculateTopPadding().toPx()
+        val bottomPx = contentPadding.calculateBottomPadding().toPx()
+        val c = Offset(center.x, topPx + (size.height - topPx - bottomPx).coerceAtLeast(1f) * 0.5f)
         val r = size.minDimension * (0.20f + spectrum.bass * 0.03f)
         drawCircle(
             brush = Brush.radialGradient(
                 listOf(artColors.accent.copy(alpha = 0.65f), artColors.primary.copy(alpha = 0.35f), Color.Transparent),
-                center = center,
+                center = c,
                 radius = r * 2.4f,
             ),
             radius = r * 2.4f,
-            center = center,
+            center = c,
             blendMode = BlendMode.Plus,
         )
-        drawCircle(Color.Black, radius = r, center = center)
-        drawCircle(Color.White.copy(alpha = 0.85f), radius = r * 1.05f, center = center, style = Stroke(3f), blendMode = BlendMode.Plus)
+        drawCircle(Color.Black, radius = r, center = c)
+        drawCircle(Color.White.copy(alpha = 0.85f), radius = r * 1.05f, center = c, style = Stroke(3f), blendMode = BlendMode.Plus)
     }
 }

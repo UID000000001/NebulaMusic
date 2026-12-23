@@ -28,7 +28,7 @@ import kotlin.math.sqrt
 object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
     const val FFT_SIZE = 2048
     const val BANDS = 64
-    private const val HOP = 1024
+    private const val HOP = 512
 
     @Volatile var bands: FloatArray = FloatArray(BANDS); private set
     @Volatile var waveform: FloatArray = FloatArray(256); private set
@@ -183,18 +183,18 @@ object SpectrumAnalyzer : TeeAudioProcessor.AudioBufferSink {
         waveform = wf
 
         val now = System.nanoTime()
-        fluxAvg = fluxAvg * 0.92f + flux * 0.08f
-        if (flux > fluxAvg * 1.55f && flux > 1.15f && now - lastBeatNanos > 210_000_000L) {
+        fluxAvg = fluxAvg * 0.95f + flux * 0.05f
+        if (flux > fluxAvg * 1.52f && flux > 0.72f && now - lastBeatNanos > 230_000_000L) {
             beatCount++
             lastBeatNanos = now
         }
-        bassFluxAvg = bassFluxAvg * 0.90f + bassFlux * 0.10f
-        if (bassFlux > bassFluxAvg * 1.65f && bassFlux > 0.35f && now - lastKickNanos > 230_000_000L) {
+        bassFluxAvg = bassFluxAvg * 0.94f + bassFlux * 0.06f
+        if (bassFlux > bassFluxAvg * 1.60f && bassFlux > 0.22f && now - lastKickNanos > 250_000_000L) {
             kickCount++
             lastKickNanos = now
         }
-        trebleFluxAvg = trebleFluxAvg * 0.90f + trebleFlux * 0.10f
-        if (trebleFlux > trebleFluxAvg * 1.70f && trebleFlux > 0.40f && now - lastSparkNanos > 160_000_000L) {
+        trebleFluxAvg = trebleFluxAvg * 0.94f + trebleFlux * 0.06f
+        if (trebleFlux > trebleFluxAvg * 1.65f && trebleFlux > 0.24f && now - lastSparkNanos > 180_000_000L) {
             sparkCount++
             lastSparkNanos = now
         }

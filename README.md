@@ -1,11 +1,11 @@
-# 星云音乐 Nebula Music v2.0.1 ✨
+# 星云音乐 Nebula Music v2.0.2 ✨
 
 一款纯原生 **Kotlin + Jetpack Compose + AGSL Shader + Media3** 打造的高技术力炫技向 Android 音乐播放器，**内置 `weapi` / `eapi` 加密协议直连网易云音乐**（无需自建后端中转服务器，安装即用）。
 
-> **直接下载 v2.0.1 独立正式签名安装包（Android 8.0+）**：
-> 👉 [**点击下载 `NebulaMusic-v2.0.1-release.apk`**](https://github.com/UID000000001/NebulaMusic/raw/main/release/NebulaMusic-v2.0.1-release.apk)
+> **直接下载 v2.0.2 独立正式签名安装包（Android 8.0+，可从 v2.0.1 直接覆盖升级）**：
+> 👉 [**点击下载 `NebulaMusic-v2.0.2-release.apk`**](https://github.com/UID000000001/NebulaMusic/raw/main/release/NebulaMusic-v2.0.2-release.apk)
 >
-> *注：自 `v2.0.1` 起已启用独立正式发布签名（本地构建与 GitHub Actions CI 产物签名完全一致，后续版本均可直接无缝覆盖升级）。若此前安装了使用调试签名的 `v1.0.0` / `v2.0.0`，本次升级需先卸载旧版一次。*
+> *注：自 `v2.0.1` 起已启用独立正式发布签名（本地构建与 GitHub Actions CI 产物签名完全一致，后续版本均可直接无缝覆盖升级）。若此前安装了使用调试签名的 `v1.0.0` / `v2.0.0`，升级前需先卸载旧版一次。*
 
 ---
 

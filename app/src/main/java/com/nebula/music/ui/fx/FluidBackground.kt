@@ -51,12 +51,14 @@ fun FluidBackground(
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
         var last = 0L
+        var bassStage1 = 0f
         while (true) withFrameNanos { now ->
-            val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+            val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceIn(0f, 0.06f)
             last = now
             val target = if (currentReactive) SpectrumAnalyzer.bass else 0f
-            bass.floatValue += (target - bass.floatValue) * (dt * 6f).coerceAtMost(1f)
-            time.floatValue += dt * currentSpeed * (1f + bass.floatValue * 1.5f)
+            bassStage1 += (target - bassStage1) * (1f - kotlin.math.exp(-8f * dt))
+            bass.floatValue += (bassStage1 - bass.floatValue) * (1f - kotlin.math.exp(-5.5f * dt))
+            time.floatValue += dt * currentSpeed * (1f + bass.floatValue * 1.1f)
         }
     }
     if (!active) {

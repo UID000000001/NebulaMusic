@@ -86,11 +86,13 @@ fun Modifier.shimmer(): Modifier = composed {
     }
 }
 
-/** Device tilt (rotation-vector sensor), smoothed, in roughly -1..1 on each axis. */
+/** Device tilt (rotation-vector sensor), interpolated at display refresh rate in -1..1. */
 @Stable
 class TiltState {
     var x by mutableFloatStateOf(0f)
     var y by mutableFloatStateOf(0f)
+    @Volatile internal var targetX: Float = 0f
+    @Volatile internal var targetY: Float = 0f
 }
 
 @Composable
@@ -111,15 +113,24 @@ fun rememberTilt(enabled: Boolean = true): TiltState {
                 if (baseP.isNaN()) { baseP = pitch; baseR = roll }
                 // slowly re-centre so it follows how the user holds the phone
                 baseP += (pitch - baseP) * 0.01f; baseR += (roll - baseR) * 0.01f
-                val tx = ((roll - baseR) / 0.5f).coerceIn(-1f, 1f)
-                val ty = ((pitch - baseP) / 0.5f).coerceIn(-1f, 1f)
-                state.x += (tx - state.x) * 0.15f
-                state.y += (ty - state.y) * 0.15f
+                state.targetX = ((roll - baseR) / 0.5f).coerceIn(-1f, 1f)
+                state.targetY = ((pitch - baseP) / 0.5f).coerceIn(-1f, 1f)
             }
             override fun onAccuracyChanged(s: Sensor?, a: Int) {}
         }
         if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
         onDispose { sm.unregisterListener(listener) }
+    }
+    androidx.compose.runtime.LaunchedEffect(enabled, state) {
+        if (!enabled) return@LaunchedEffect
+        var last = 0L
+        while (true) androidx.compose.runtime.withFrameNanos { now ->
+            val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
+            last = now
+            val alpha = 1f - kotlin.math.exp(-10f * dt)
+            state.x += (state.targetX - state.x) * alpha
+            state.y += (state.targetY - state.y) * alpha
+        }
     }
     return state
 }

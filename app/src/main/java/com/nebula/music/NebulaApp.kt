@@ -77,6 +77,64 @@ class Settings(context: Context) {
         get() = prefs.getLong("lyric_offset_ms", 0L)
         set(v) { val c = v.coerceIn(-5000L, 5000L); prefs.edit { putLong("lyric_offset_ms", c) }; lyricOffsetFlow.value = c }
     val lyricOffsetFlow = MutableStateFlow(lyricOffsetMs)
+
+    /** Toggle visibility of the hot-search leaderboard on the Search screen. */
+    var showHotSearch: Boolean
+        get() = prefs.getBoolean("show_hot_search", true)
+        set(v) { prefs.edit { putBoolean("show_hot_search", v) }; showHotSearchFlow.value = v }
+    val showHotSearchFlow = MutableStateFlow(showHotSearch)
+
+    private fun readSearchHistory(): List<String> =
+        prefs.getString(KEY_SEARCH_HISTORY, "")
+            .orEmpty()
+            .split(HISTORY_SEP)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    private fun writeSearchHistory(list: List<String>) {
+        prefs.edit { putString(KEY_SEARCH_HISTORY, list.joinToString(HISTORY_SEP)) }
+        searchHistoryFlow.value = list
+    }
+
+    val searchHistoryFlow = MutableStateFlow(readSearchHistory())
+
+    fun addSearchHistory(keyword: String) {
+        val sanitized = keyword.replace(HISTORY_SEP, " ")
+        val updated = mergeSearchHistory(searchHistoryFlow.value, sanitized, MAX_SEARCH_HISTORY)
+        if (updated != searchHistoryFlow.value) writeSearchHistory(updated)
+    }
+
+    fun removeSearchHistory(keyword: String) {
+        val updated = searchHistoryFlow.value.filterNot { it.equals(keyword, ignoreCase = true) }
+        if (updated.size != searchHistoryFlow.value.size) writeSearchHistory(updated)
+    }
+
+    fun clearSearchHistory() {
+        if (searchHistoryFlow.value.isNotEmpty()) writeSearchHistory(emptyList())
+    }
+
+    companion object {
+        private const val KEY_SEARCH_HISTORY = "search_history"
+        private const val HISTORY_SEP = "\u001F"
+        const val MAX_SEARCH_HISTORY = 16
+    }
+}
+
+/** Pure helper: prepends trimmed [keyword], deduplicating case-insensitively and capping at [limit]. */
+internal fun mergeSearchHistory(existing: List<String>, keyword: String, limit: Int = Settings.MAX_SEARCH_HISTORY): List<String> {
+    val trimmed = keyword.trim()
+    val cap = limit.coerceAtLeast(0)
+    if (trimmed.isEmpty() || cap == 0) return existing.take(cap)
+    return buildList(cap) {
+        add(trimmed)
+        for (item in existing) {
+            if (size >= cap) break
+            val clean = item.trim()
+            if (clean.isNotEmpty() && !clean.equals(trimmed, ignoreCase = true)) {
+                add(clean)
+            }
+        }
+    }
 }
 
 class NebulaApp : Application(), ImageLoaderFactory {

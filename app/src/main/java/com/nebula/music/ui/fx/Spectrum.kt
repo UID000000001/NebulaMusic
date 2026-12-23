@@ -24,19 +24,82 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import com.nebula.music.audio.SpectrumAnalyzer
+import kotlin.math.E
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Frame-driven 3-channel audio dynamics + 64-band FFT ballistics.
+ * Critically-damped 2nd-order spring impulse envelope (`x'' + 2ζω x' + ω² x = 0`).
+ *
+ * Unlike a 1-frame `0 -> 1` jump with linear sawtooth decay (which looks choppy and stroby
+ * on 60–120Hz displays), injecting velocity produces a C1-continuous rise over `~1/ω` s
+ * (~65–85ms) followed by a silky exponential settle back to rest with zero sharp corners.
+ */
+internal class SpringPulse(
+    private val omega: Float,
+    private val zeta: Float = 0.96f,
+) {
+    var value: Float = 0f
+        private set
+    private var velocity: Float = 0f
+
+    /** Injects a smooth velocity kick targeting peak amplitude [strength] without snapping [value]. */
+    fun impulse(strength: Float = 1f) {
+        val target = strength.coerceIn(0f, 1.35f)
+        val headroom = (target - value).coerceAtLeast(0.28f * target)
+        val kickVel = headroom * omega * E.toFloat()
+        velocity = max(velocity, 0f) + kickVel
+    }
+
+    /** Advances the spring using 4ms sub-steps for identical trajectories at 60/90/120/144Hz. */
+    fun step(dt: Float): Float {
+        var remaining = dt.coerceIn(0f, 0.1f)
+        val maxSub = 0.004f
+        while (remaining > 0f) {
+            val h = if (remaining > maxSub) maxSub else remaining
+            val acc = -2f * zeta * omega * velocity - omega * omega * value
+            velocity += acc * h
+            value += velocity * h
+            if (value < 0f) {
+                value = 0f
+                if (velocity < 0f) velocity = 0f
+            } else if (value > 1.35f) {
+                value = 1.35f
+                if (velocity > 0f) velocity = 0f
+            }
+            remaining -= h
+        }
+        if (value < 0.0005f && kotlin.math.abs(velocity) < 0.001f) {
+            value = 0f
+            velocity = 0f
+        }
+        return value
+    }
+
+    fun reset() {
+        value = 0f
+        velocity = 0f
+    }
+}
+
+private fun expLerp(current: Float, target: Float, rate: Float, dt: Float): Float {
+    val alpha = 1f - exp(-rate * dt)
+    return current + (target - current) * alpha
+}
+
+/**
+ * Frame-driven 3-channel audio dynamics + 64-band FFT ballistics with C1-continuous
+ * 2-stage low-pass filtering and critically-damped spring impulses.
  *
  * Exposes separated smoothed channels:
  *  - [bass] + [kickPulse]  : Low-end drums (40–180 Hz)
  *  - [vocal]               : Mid-range vocal presence envelope (250–3200 Hz)
  *  - [treble] + [sparkPulse]: High-frequency shimmer (4000–16000 Hz)
+ *  - [kickWave] / [kickWaveAlpha]: Monotonic expanding shock-ring progress & bell-curve alpha
  *  - [chorusEnergy]        : Smooth 0..1 envelope when inside an official NetEase chorus range
  *
  * Drawing code reads [frame] so canvases redraw every vsync WITHOUT recomposing.
@@ -45,6 +108,7 @@ import kotlin.random.Random
 class SpectrumState {
     val values = FloatArray(SpectrumAnalyzer.BANDS)
     val peaks = FloatArray(SpectrumAnalyzer.BANDS)
+    private val stage1Bands = FloatArray(SpectrumAnalyzer.BANDS)
 
     var bass = 0f; private set
     var vocal = 0f; private set
@@ -57,6 +121,10 @@ class SpectrumState {
     var rotation = 0f; private set
     var elapsedSec = 0f; private set
 
+    /** Monotonic cubic ease-out expanding shockwave (0..1) and smooth bell-curve opacity (0..1). */
+    var kickWave = 0f; private set
+    var kickWaveAlpha = 0f; private set
+
     /** Effective drive multiplier combining user intensity & chorus overdrive. */
     var drive = 1f; private set
 
@@ -64,6 +132,16 @@ class SpectrumState {
     var kickSequence = 0L; private set
     var sparkSequence = 0L; private set
 
+    private var bassS1 = 0f
+    private var vocalS1 = 0f
+    private var trebleS1 = 0f
+    private var energyS1 = 0f
+
+    private val pulseSpring = SpringPulse(omega = 12.0f, zeta = 0.96f)
+    private val kickSpring = SpringPulse(omega = 13.5f, zeta = 0.95f)
+    private val sparkSpring = SpringPulse(omega = 16.0f, zeta = 0.95f)
+
+    private var kickWaveAge = 1f
     private var lastBeat = 0L
     private var lastKick = 0L
     private var lastSpark = 0L
@@ -71,53 +149,78 @@ class SpectrumState {
     var onBeat: (() -> Unit)? = null
 
     fun tick(now: Long, playing: Boolean, intensity: Float, inChorus: Boolean) {
-        val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1e9f).coerceIn(0f, 0.1f)
+        val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1e9f).coerceIn(0f, 0.05f)
         lastNanos = now
 
         val chorusTarget = if (playing && inChorus) 1f else 0f
-        chorusEnergy += (chorusTarget - chorusEnergy) * (2.2f * dt).coerceAtMost(1f)
-        drive = intensity * (1f + chorusEnergy * 0.55f)
+        chorusEnergy = expLerp(chorusEnergy, chorusTarget, 2.4f, dt)
+        drive = intensity * (1f + chorusEnergy * 0.45f)
 
         val fresh = playing && now - SpectrumAnalyzer.lastUpdateNanos < 450_000_000L
         val raw = SpectrumAnalyzer.bands
         for (i in values.indices) {
             val target = if (fresh) (raw[i] * (0.75f + 0.25f * drive)).coerceIn(0f, 1.25f) else 0f
-            val k = if (target > values[i]) 28f else 5.5f // fast attack, slow release
-            values[i] += (target - values[i]) * (k * dt).coerceAtMost(1f)
-            peaks[i] = if (values[i] > peaks[i]) values[i] else max(0f, peaks[i] - dt * 0.35f)
+            val r1 = if (target > stage1Bands[i]) 22f else 7.5f
+            stage1Bands[i] = expLerp(stage1Bands[i], target, r1, dt)
+            val r2 = if (stage1Bands[i] > values[i]) 16f else 9.0f
+            values[i] = expLerp(values[i], stage1Bands[i], r2, dt)
+            peaks[i] = if (values[i] > peaks[i]) values[i] else max(0f, peaks[i] - dt * 0.32f)
         }
+
         val tb = if (fresh) SpectrumAnalyzer.bass else 0f
         val tv = if (fresh) SpectrumAnalyzer.vocal else 0f
         val tt = if (fresh) SpectrumAnalyzer.treble else 0f
         val te = if (fresh) SpectrumAnalyzer.energy else 0f
 
-        bass += (tb - bass) * (11f * dt).coerceAtMost(1f)
-        vocal += (tv - vocal) * (9f * dt).coerceAtMost(1f)
-        treble += (tt - treble) * (15f * dt).coerceAtMost(1f)
-        energy += (te - energy) * (8f * dt).coerceAtMost(1f)
+        // Dual-stage cascaded low-pass filtering eliminates PCM buffer-burst stair-stepping
+        bassS1 = expLerp(bassS1, tb, if (tb > bassS1) 17f else 9f, dt)
+        bass = expLerp(bass, bassS1, 11.5f, dt)
+
+        vocalS1 = expLerp(vocalS1, tv, if (tv > vocalS1) 14f else 8f, dt)
+        vocal = expLerp(vocal, vocalS1, 9.5f, dt)
+
+        trebleS1 = expLerp(trebleS1, tt, if (tt > trebleS1) 19f else 10f, dt)
+        treble = expLerp(treble, trebleS1, 12.5f, dt)
+
+        energyS1 = expLerp(energyS1, te, 12f, dt)
+        energy = expLerp(energy, energyS1, 8.5f, dt)
 
         if (fresh && SpectrumAnalyzer.beatCount != lastBeat) {
             lastBeat = SpectrumAnalyzer.beatCount
-            pulse = 1f
+            pulseSpring.impulse(0.95f)
             onBeat?.invoke()
         }
         if (fresh && SpectrumAnalyzer.kickCount != lastKick) {
             lastKick = SpectrumAnalyzer.kickCount
-            kickPulse = 1f
+            kickSpring.impulse(1.0f)
             kickSequence++
+            // Only spawn a new outward shock ring once the previous wave has nearly dissolved
+            if (kickWaveAge >= 0.85f) {
+                kickWaveAge = 0f
+            }
         }
         if (fresh && SpectrumAnalyzer.sparkCount != lastSpark) {
             lastSpark = SpectrumAnalyzer.sparkCount
-            sparkPulse = 1f
+            sparkSpring.impulse(0.95f)
             sparkSequence++
         }
 
-        pulse = max(0f, pulse - dt * 3.1f)
-        kickPulse = max(0f, kickPulse - dt * 3.6f)
-        sparkPulse = max(0f, sparkPulse - dt * 5.0f)
+        pulse = pulseSpring.step(dt).coerceIn(0f, 1.15f)
+        kickPulse = kickSpring.step(dt).coerceIn(0f, 1.15f)
+        sparkPulse = sparkSpring.step(dt).coerceIn(0f, 1.15f)
 
-        elapsedSec += dt * (1f + bass * 0.65f * drive)
-        rotation += dt * (6f + bass * 42f * drive)
+        if (kickWaveAge < 1f) {
+            kickWaveAge = (kickWaveAge + dt / 0.68f).coerceAtMost(1f)
+            val inv = 1f - kickWaveAge
+            kickWave = 1f - inv * inv * inv
+            kickWaveAlpha = sin(kickWaveAge * PI.toFloat()).coerceAtLeast(0f) * (1f - kickWaveAge * 0.45f)
+        } else {
+            kickWave = 1f
+            kickWaveAlpha = 0f
+        }
+
+        elapsedSec += dt * (1f + bass * 0.38f * drive)
+        rotation += dt * (8f + bass * 20f * drive)
         frame = now
     }
 }
@@ -149,7 +252,8 @@ fun CircularSpectrum(state: SpectrumState, colors: List<Color>, modifier: Modifi
         state.frame // subscribe to frame ticks
         val n = SpectrumAnalyzer.BANDS
         val center = this.center
-        val inner = size.minDimension * innerRadiusFraction * (1f + state.kickPulse * 0.045f * state.drive)
+        val inner = size.minDimension * innerRadiusFraction *
+            (1f + (state.kickPulse * 0.030f + state.bass * 0.015f) * state.drive.coerceAtMost(1.35f))
         val maxLen = size.minDimension * 0.5f - inner
         val bars = n * 2
         rotate(state.rotation, center) {
@@ -170,9 +274,20 @@ fun CircularSpectrum(state: SpectrumState, colors: List<Color>, modifier: Modifi
                 drawCircle(Color.White.copy(alpha = 0.55f), 1.8f, Offset(center.x + cs * pk, center.y + sn * pk))
             }
         }
+        if (state.kickWaveAlpha > 0.01f) {
+            val ringR = inner + maxLen * (0.28f + state.kickWave * 0.72f)
+            drawCircle(
+                color = a.copy(alpha = (state.kickWaveAlpha * 0.30f * state.drive.coerceAtMost(1.35f)).coerceIn(0f, 0.40f)),
+                radius = ringR,
+                center = center,
+                style = Stroke(width = 2.2f + state.chorusEnergy * 2.0f),
+                blendMode = BlendMode.Plus,
+            )
+        }
+        val glowAlpha = (0.20f + state.pulse * 0.22f + state.bass * 0.12f).coerceIn(0f, 0.55f)
         drawCircle(
             Brush.radialGradient(
-                listOf(a.copy(alpha = 0.0f), a.copy(alpha = 0.25f + state.pulse * 0.35f), Color.Transparent),
+                listOf(a.copy(alpha = 0.0f), a.copy(alpha = glowAlpha), Color.Transparent),
                 center, inner * 1.25f,
             ),
             inner * 1.25f, center, blendMode = BlendMode.Plus,
@@ -252,17 +367,18 @@ class ParticleSystem(private val capacity: Int = 260) {
         val r = size.minDimension / 2
         val a = colors.getOrElse(0) { Color.White }
         val b = colors.getOrElse(2) { Color.White }
-        if (Random.nextFloat() < (0.22f + bass) * drive) burst(1, bass * drive)
+        if (Random.nextFloat() < (11f + bass * 42f) * dt * drive) burst(1, bass * drive)
+        val drag = exp(-1.1f * dt)
         for (i in 0 until capacity) {
             if (life[i] <= 0f) continue
             val sx = -y[i] * 0.35f; val sy = x[i] * 0.35f
             x[i] += (vx[i] + sx) * dt; y[i] += (vy[i] + sy) * dt
-            vx[i] *= 0.985f; vy[i] *= 0.985f
+            vx[i] *= drag; vy[i] *= drag
             life[i] -= dt * 0.45f
             val l = life[i].coerceAtLeast(0f)
             val p = Offset(center.x + x[i] * r, center.y + y[i] * r)
             val col = lerp(a, b, hue[i])
-            drawCircle(col.copy(alpha = l * 0.35f), pSize[i] * 3.2f * (1 + bass * drive), p, blendMode = BlendMode.Plus)
+            drawCircle(col.copy(alpha = l * 0.35f), pSize[i] * 3.0f * (1f + bass * 0.7f * drive), p, blendMode = BlendMode.Plus)
             drawCircle(Color.White.copy(alpha = l * 0.9f), pSize[i] * 0.8f, p)
         }
     }

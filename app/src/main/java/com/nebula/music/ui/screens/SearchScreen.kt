@@ -1,5 +1,10 @@
 package com.nebula.music.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,21 +25,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,12 +57,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,6 +90,8 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val playerState by app.player.state.collectAsState()
     val likedIds by app.session.liked.collectAsState()
+    val showHotSearch by app.settings.showHotSearchFlow.collectAsState()
+    val searchHistory by app.settings.searchHistoryFlow.collectAsState()
 
     var query by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
@@ -88,10 +101,12 @@ fun SearchScreen(
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        hotWords = runCatching { app.api.hotSearch() }.getOrDefault(
-            listOf("周杰伦", "陈奕迅", "邓紫棋", "林俊杰", "陶喆", "王菲", "颜人中", "五月天", "YOASOBI", "坂本龙一"),
-        )
+    LaunchedEffect(showHotSearch) {
+        if (showHotSearch && hotWords.isEmpty()) {
+            hotWords = runCatching { app.api.hotSearch() }.getOrDefault(
+                listOf("周杰伦", "陈奕迅", "邓紫棋", "林俊杰", "陶喆", "王菲", "颜人中", "五月天", "YOASOBI", "坂本龙一"),
+            )
+        }
     }
 
     fun runSearch(kw: String) {
@@ -99,6 +114,7 @@ fun SearchScreen(
         if (trimmed.isEmpty()) return
         query = trimmed
         submittedQuery = trimmed
+        app.settings.addSearchHistory(trimmed)
         focusManager.clearFocus()
         scope.launch {
             loading = true
@@ -177,52 +193,177 @@ fun SearchScreen(
         }
 
         if (submittedQuery.isEmpty()) {
-            // Hot Search Cloud
+            // Search History + Toggleable Hot Search Cloud
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
-                        Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = Color(0xFFFF5E7E), modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("全网实时热搜榜", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        hotWords.forEachIndexed { idx, word ->
-                            val top3 = idx < 3
+                if (searchHistory.isNotEmpty()) {
+                    item(key = "history") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.History, contentDescription = null, tint = accent, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("搜索历史", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (top3) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.07f))
-                                    .border(
-                                        1.dp,
-                                        if (top3) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
-                                        RoundedCornerShape(50),
-                                    )
-                                    .bounceClick(scaleDown = 0.94f) { runSearch(word) }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .clickable { app.settings.clearSearchHistory() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "${idx + 1}",
-                                    color = if (top3) accent else Color.White.copy(alpha = 0.45f),
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 12.sp,
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "清空历史",
+                                    tint = Color.White.copy(alpha = 0.68f),
+                                    modifier = Modifier.size(14.dp),
                                 )
-                                Spacer(Modifier.width(7.dp))
-                                Text(
-                                    text = word,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (top3) FontWeight.Bold else FontWeight.Medium,
-                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("清空", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            searchHistory.forEach { word ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(50))
+                                        .clickable { runSearch(word) }
+                                        .padding(start = 13.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = word,
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 180.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { app.settings.removeSearchHistory(word) }
+                                            .padding(4.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "删除记录",
+                                            tint = Color.White.copy(alpha = 0.50f),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(22.dp))
+                    }
+                }
+
+                item(key = "hot_search") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = Color(0xFFFF5E7E), modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("全网实时热搜榜", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (showHotSearch) "开启" else "隐藏",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Switch(
+                                checked = showHotSearch,
+                                onCheckedChange = { app.settings.showHotSearch = it },
+                                modifier = Modifier.scale(0.82f),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF0A0812),
+                                    checkedTrackColor = accent,
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.72f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.12f),
+                                    uncheckedBorderColor = Color.White.copy(alpha = 0.24f),
+                                ),
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showHotSearch,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            hotWords.forEachIndexed { idx, word ->
+                                val top3 = idx < 3
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (top3) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.07f))
+                                        .border(
+                                            1.dp,
+                                            if (top3) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                                            RoundedCornerShape(50),
+                                        )
+                                        .bounceClick(scaleDown = 0.94f) { runSearch(word) }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        color = if (top3) accent else Color.White.copy(alpha = 0.45f),
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 12.sp,
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        text = word,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (top3) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                }
                             }
                         }
                     }
+
+                    if (!showHotSearch) {
+                        Text(
+                            text = "热搜榜已隐藏，可随时通过上方开关重新显示",
+                            color = Color.White.copy(alpha = 0.40f),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+
                     Spacer(Modifier.height(bottomPadding + 24.dp))
                 }
             }

@@ -72,16 +72,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,8 +111,28 @@ import com.nebula.music.ui.fx.glass
 import com.nebula.music.ui.fx.observeTouchRipples
 import com.nebula.music.ui.fx.rememberTouchRippleController
 import com.nebula.music.ui.theme.ArtColors
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** Computes clamped 0..1 sheet expansion progress from stationary root/screen Y coordinates. */
+internal fun computeSheetDragProgress(
+    startProgress: Float,
+    startScreenY: Float,
+    currentScreenY: Float,
+    travelPx: Float,
+): Float {
+    val safeTravel = travelPx.coerceAtLeast(1f)
+    return (startProgress - (currentScreenY - startScreenY) / safeTravel).coerceIn(0f, 1f)
+}
+
+/** Resolves final sheet settle target (0f collapsed, 1f expanded) from current progress & fling velocity. */
+internal fun settleSheetTarget(progress: Float, velocityY: Float): Float = when {
+    velocityY < -650f -> 1f
+    velocityY > 650f -> 0f
+    progress > 0.42f -> 1f
+    else -> 0f
+}
 
 /**
  * Gesture-driven morphing player container:
@@ -206,26 +230,55 @@ fun ExpandablePlayerSheet(
         val curPadX = lerp(miniHorizontalPad, 0.dp, progress)
         val curCorner = lerp(22.dp, 0.dp, progress)
 
+        val sheetTopInRoot = remember { floatArrayOf(0f) }
+        var isDraggingSheet by remember { mutableStateOf(false) }
+
         fun settle(velocityY: Float) {
-            val target = when {
-                velocityY < -700f -> 1f
-                velocityY > 700f -> 0f
-                expansion.value > 0.42f -> 1f
-                else -> 0f
-            }
+            isDraggingSheet = false
+            val target = settleSheetTarget(expansion.value, velocityY)
             if (target < 0.5f) zenMode = false
             scope.launch {
                 expansion.animateTo(target, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
             }
         }
 
-        // Main morphing sheet surface
+        // Safety net: never leave the sheet stranded mid-transition if a pointer stream cancels
+        LaunchedEffect(isDraggingSheet, expansion.isRunning) {
+            if (!isDraggingSheet && !expansion.isRunning && expansion.value in 0.001f..0.999f) {
+                settle(0f)
+            }
+        }
+
+        // Main morphing sheet surface (persistent container owns vertical drag so gesture never unmounts mid-drag)
         Box(
             modifier = Modifier
                 .padding(horizontal = curPadX)
                 .offset { IntOffset(0, with(density) { curTop.roundToPx() }) }
                 .fillMaxWidth()
                 .height(curH)
+                .onGloballyPositioned { sheetTopInRoot[0] = it.positionInRoot().y }
+                .pointerInput(travelPx) {
+                    var startProgress = 0f
+                    var startScreenY = 0f
+                    val tracker = VelocityTracker()
+                    detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            isDraggingSheet = true
+                            startProgress = expansion.value
+                            startScreenY = sheetTopInRoot[0] + startOffset.y
+                            tracker.resetTracking()
+                        },
+                        onDragEnd = { settle(tracker.calculateVelocity().y) },
+                        onDragCancel = { settle(0f) },
+                        onVerticalDrag = { change, _ ->
+                            val screenY = sheetTopInRoot[0] + change.position.y
+                            tracker.addPosition(change.uptimeMillis, Offset(0f, screenY))
+                            change.consume()
+                            val next = computeSheetDragProgress(startProgress, startScreenY, screenY, travelPx)
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) { expansion.snapTo(next) }
+                        },
+                    )
+                }
                 .shadow(
                     elevation = lerp(16.dp, 0.dp, progress),
                     shape = RoundedCornerShape(curCorner),
@@ -281,19 +334,6 @@ fun ExpandablePlayerSheet(
                         .fillMaxWidth()
                         .height(miniH)
                         .graphicsLayer { alpha = miniAlpha }
-                        .pointerInput(travelPx) {
-                            val tracker = VelocityTracker()
-                            detectVerticalDragGestures(
-                                onDragEnd = { settle(tracker.calculateVelocity().y) },
-                                onDragCancel = { settle(0f) },
-                                onVerticalDrag = { change, dragAmount ->
-                                    tracker.addPosition(change.uptimeMillis, change.position)
-                                    change.consume()
-                                    val next = (expansion.value - dragAmount / travelPx).coerceIn(0f, 1f)
-                                    scope.launch { expansion.snapTo(next) }
-                                },
-                            )
-                        }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -397,15 +437,15 @@ fun ExpandablePlayerSheet(
                             translationY = (1f - fullAlpha) * 44f
                         },
                 ) {
-                    // Full-bleed stage layer (fills the entire screen in Zen mode, or center area normally)
+                    // Full-bleed stage layer: visual effects fill edge-to-edge while contentPadding keeps lyrics clear of chrome
                     val stageAlpha = ((progress - 0.72f) / 0.28f).coerceIn(0f, 1f)
                     val stageTopPad = if (zenMode) statusInset else statusInset + 84.dp
                     val stageBottomPad = if (zenMode) navInset + 16.dp else navInset + 228.dp
+                    val stagePadding = PaddingValues(top = stageTopPad, bottom = stageBottomPad)
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = stageTopPad, bottom = stageBottomPad)
                             .graphicsLayer { alpha = stageAlpha },
                     ) {
                         AnimatedContent(
@@ -420,7 +460,9 @@ fun ExpandablePlayerSheet(
                             when (mode) {
                                 StageMode.VINYL, StageMode.HOLOGRAM -> {
                                     Column(
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(stagePadding),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         VinylCoverStage(
@@ -459,7 +501,9 @@ fun ExpandablePlayerSheet(
                                     subMode = lyricSubMode,
                                     offsetMs = lyricOffsetMs,
                                     inChorus = inChorus,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(stagePadding),
                                 )
 
                                 StageMode.BEAMS -> BeamsLyricStage(
@@ -472,6 +516,7 @@ fun ExpandablePlayerSheet(
                                     spectrum = spectrum,
                                     tilt = tilt,
                                     onSeek = { app.player.seekTo(it) },
+                                    contentPadding = stagePadding,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -484,6 +529,7 @@ fun ExpandablePlayerSheet(
                                     artColors = artColors,
                                     spectrum = spectrum,
                                     tilt = tilt,
+                                    contentPadding = stagePadding,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -495,6 +541,7 @@ fun ExpandablePlayerSheet(
                                     subMode = lyricSubMode,
                                     artColors = artColors,
                                     spectrum = spectrum,
+                                    contentPadding = stagePadding,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -506,6 +553,7 @@ fun ExpandablePlayerSheet(
                                     subMode = lyricSubMode,
                                     artColors = artColors,
                                     spectrum = spectrum,
+                                    contentPadding = stagePadding,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -519,6 +567,7 @@ fun ExpandablePlayerSheet(
                                     spectrum = spectrum,
                                     tilt = tilt,
                                     inChorus = inChorus,
+                                    contentPadding = stagePadding,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -532,6 +581,7 @@ fun ExpandablePlayerSheet(
                                     spectrum = spectrum,
                                     tilt = tilt,
                                     inChorus = inChorus,
+                                    contentPadding = stagePadding,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -562,29 +612,16 @@ fun ExpandablePlayerSheet(
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
                                 .padding(top = statusInset)
-                                .graphicsLayer { alpha = chromeAlpha }
-                                .pointerInput(travelPx) {
-                                    val tracker = VelocityTracker()
-                                    detectVerticalDragGestures(
-                                        onDragEnd = { settle(tracker.calculateVelocity().y) },
-                                        onDragCancel = { settle(0f) },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            tracker.addPosition(change.uptimeMillis, change.position)
-                                            change.consume()
-                                            val next = (expansion.value - dragAmount / travelPx).coerceIn(0f, 1f)
-                                            scope.launch { expansion.snapTo(next) }
-                                        },
-                                    )
-                                },
+                                .graphicsLayer { alpha = chromeAlpha },
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(
                                 Modifier
-                                    .padding(top = 6.dp, bottom = 6.dp)
-                                    .width(38.dp)
+                                    .padding(top = 8.dp, bottom = 8.dp)
+                                    .width(42.dp)
                                     .height(4.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.35f)),
+                                    .background(Color.White.copy(alpha = 0.38f)),
                             )
 
                             Row(
@@ -610,32 +647,65 @@ fun ExpandablePlayerSheet(
 
                                 Spacer(Modifier.width(8.dp))
 
-                                // Scrollable 9-Stage Director Ribbon
-                                LazyRow(
-                                    state = stageRowState,
+                                // Scrollable 9-Stage Director Ribbon with smooth edge fade (no harshly sliced text)
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(50))
                                         .glass(RoundedCornerShape(50), alpha = 0.10f)
                                         .padding(vertical = 3.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    itemsIndexed(StageMode.entries) { _, item ->
-                                        val sel = item == stageMode
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(if (sel) Color.White.copy(alpha = 0.24f) else Color.Transparent)
-                                                .clickable { app.settings.stageMode = item.key }
-                                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                                        ) {
-                                            Text(
-                                                text = item.label,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.Medium,
-                                                color = if (sel) Color.White else Color.White.copy(alpha = 0.62f),
-                                            )
+                                    LazyRow(
+                                        state = stageRowState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                            .drawWithContent {
+                                                drawContent()
+                                                val fadePx = 26.dp.toPx()
+                                                if (stageRowState.canScrollBackward) {
+                                                    drawRect(
+                                                        brush = Brush.horizontalGradient(
+                                                            listOf(Color.Black, Color.Transparent),
+                                                            startX = 0f,
+                                                            endX = fadePx,
+                                                        ),
+                                                        size = Size(fadePx, size.height),
+                                                        blendMode = BlendMode.DstOut,
+                                                    )
+                                                }
+                                                if (stageRowState.canScrollForward) {
+                                                    drawRect(
+                                                        brush = Brush.horizontalGradient(
+                                                            listOf(Color.Transparent, Color.Black),
+                                                            startX = size.width - fadePx,
+                                                            endX = size.width,
+                                                        ),
+                                                        topLeft = Offset(size.width - fadePx, 0f),
+                                                        size = Size(fadePx, size.height),
+                                                        blendMode = BlendMode.DstOut,
+                                                    )
+                                                }
+                                            },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        itemsIndexed(StageMode.entries) { _, item ->
+                                            val sel = item == stageMode
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(if (sel) Color.White.copy(alpha = 0.24f) else Color.Transparent)
+                                                    .clickable { app.settings.stageMode = item.key }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            ) {
+                                                Text(
+                                                    text = item.label,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.Medium,
+                                                    color = if (sel) Color.White else Color.White.copy(alpha = 0.65f),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -855,7 +925,7 @@ fun ExpandablePlayerSheet(
                                         .size(72.dp)
                                         .graphicsLayer {
                                             spectrum.frame
-                                            val s = 1f + spectrum.kickPulse * 0.08f * spectrum.drive
+                                            val s = 1f + (spectrum.kickPulse * 0.055f + spectrum.bass * 0.022f) * spectrum.drive.coerceAtMost(1.3f)
                                             scaleX = s; scaleY = s
                                         }
                                         .shadow(24.dp, CircleShape, ambientColor = artColors.accent, spotColor = artColors.accent)
@@ -864,7 +934,7 @@ fun ExpandablePlayerSheet(
                                             Brush.linearGradient(
                                                 listOf(Color.White, artColors.accent.copy(alpha = 0.85f)),
                                                 start = Offset.Zero,
-                                                end = Offset(180f, 180f),
+                                                end = Offset.Infinite,
                                             ),
                                         )
                                         .bounceClick(scaleDown = 0.88f) { app.player.toggle() },
@@ -982,8 +1052,16 @@ fun ExpandablePlayerSheet(
                     if (t < 0.25f && playerState.isPlaying) {
                         Canvas(Modifier.fillMaxSize()) {
                             spectrum.frame
-                            drawCircle(
-                                artColors.accent.copy(alpha = 0.25f * spectrum.pulse),
+                            val glow = (0.40f * spectrum.bass + 0.60f * spectrum.pulse).coerceIn(0f, 1f)
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    listOf(
+                                        artColors.accent.copy(alpha = 0.20f * glow),
+                                        artColors.accent.copy(alpha = 0.06f * glow),
+                                    ),
+                                    center = center,
+                                    radius = size.maxDimension * 0.78f,
+                                ),
                                 blendMode = BlendMode.Plus,
                             )
                         }

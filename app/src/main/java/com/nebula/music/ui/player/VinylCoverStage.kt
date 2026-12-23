@@ -228,7 +228,7 @@ private fun VinylTurntableFace(
                 }
                 .graphicsLayer {
                     spectrum.frame
-                    val s = 1f + spectrum.pulse * 0.028f + spectrum.bass * 0.02f
+                    val s = 1f + spectrum.pulse * 0.022f + spectrum.bass * 0.018f
                     scaleX = s
                     scaleY = s
                 },
@@ -419,7 +419,7 @@ private fun HolographicCoverFace(
                     rotationY = tx * 16f
                     rotationX = -ty * 16f
                     cameraDistance = 14f * density
-                    val s = 1f + spectrum.pulse * 0.035f + spectrum.bass * 0.025f
+                    val s = 1f + spectrum.pulse * 0.024f + spectrum.bass * 0.018f
                     scaleX = s
                     scaleY = s
                 }
