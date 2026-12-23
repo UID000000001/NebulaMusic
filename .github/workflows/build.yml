@@ -19,12 +19,27 @@ jobs:
           java-version: 21
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Prepare Android licenses & debug keystore
+      - name: Configure Maven mirror, SDK licenses & debug keystore
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.init.gradle.kts <<'EOF'
+          beforeSettings {
+              pluginManagement.repositories {
+                  google()
+                  maven("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+          }
+          allprojects {
+              buildscript.repositories {
+                  google()
+                  maven("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+          }
+          EOF
+          SDK_MGR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -1)
+          if [ -n "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
+          fi
           mkdir -p ~/.android
           if [ ! -f ~/.android/debug.keystore ]; then
             keytool -genkeypair -v \
