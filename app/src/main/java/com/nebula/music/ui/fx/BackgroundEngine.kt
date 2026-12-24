@@ -90,6 +90,7 @@ fun MultiEngineBackground(
                         speed = 1.0f + spectrum.chorusEnergy * 0.55f,
                         reactive = true,
                         dim = dim,
+                        bassSource = { spectrum.bass },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

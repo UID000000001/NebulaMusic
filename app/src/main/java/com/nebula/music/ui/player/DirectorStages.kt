@@ -317,7 +317,7 @@ fun BeamsLyricStage(
                     lineTo(aimX - spread, endY)
                     close()
                 }
-                val alpha = (baseAlpha + vocal * 0.18f + kick * 0.10f + chorus * 0.16f).coerceAtMost(0.72f)
+                val alpha = (baseAlpha + vocal * 0.22f + kick * 0.14f + chorus * 0.18f).coerceAtMost(0.76f)
                 drawPath(
                     path = beamPath,
                     brush = Brush.verticalGradient(
@@ -331,7 +331,7 @@ fun BeamsLyricStage(
                     blendMode = BlendMode.Plus,
                 )
                 // Bright lamp lens flare centered exactly at the beam origin
-                val flareR = 46f + kick * 18f + vocal * 8f
+                val flareR = 46f + kick * 24f + vocal * 10f
                 drawCircle(
                     brush = Brush.radialGradient(
                         listOf(Color.White.copy(alpha = 0.90f), col.copy(alpha = 0.45f), Color.Transparent),
@@ -794,7 +794,7 @@ fun HanabiLyricStage(
                             .graphicsLayer {
                                 spectrum.frame
                                 rotationZ = tiltDeg
-                                val pop = 1f + spectrum.kickPulse * 0.028f * spectrum.drive.coerceAtMost(1.35f)
+                                val pop = 1f + spectrum.kickPulse * 0.036f * spectrum.drive.coerceAtMost(1.4f)
                                 scaleX = pop; scaleY = pop
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,

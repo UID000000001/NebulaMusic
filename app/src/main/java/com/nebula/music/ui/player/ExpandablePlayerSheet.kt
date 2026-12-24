@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -286,7 +287,7 @@ fun ExpandablePlayerSheet(
                     spotColor = artColors.primary,
                 )
                 .clip(RoundedCornerShape(curCorner))
-                .background(Color(0xEB131020))
+                .background(artColors.deep.copy(alpha = 0.92f))
                 .border(
                     width = lerp(1.dp, 0.dp, progress),
                     brush = Brush.linearGradient(
@@ -317,9 +318,9 @@ fun ExpandablePlayerSheet(
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
-                                    artColors.deep.copy(alpha = 0.72f),
-                                    artColors.primary.copy(alpha = 0.24f),
-                                    Color(0xFF131020),
+                                    artColors.deep.copy(alpha = 0.84f),
+                                    artColors.primary.copy(alpha = 0.28f),
+                                    artColors.deep.copy(alpha = 0.88f),
                                 ),
                             ),
                         ),
@@ -346,7 +347,7 @@ fun ExpandablePlayerSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 66.dp, end = 10.dp),
+                            .padding(start = 66.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -367,10 +368,25 @@ fun ExpandablePlayerSheet(
                                 accent = artColors.accent,
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .bounceClick { app.player.previous() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.SkipPrevious,
+                                contentDescription = "上一首",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.14f))
                                 .bounceClick { app.player.toggle() },
@@ -380,21 +396,21 @@ fun ExpandablePlayerSheet(
                                 CircularProgressIndicator(
                                     color = artColors.accent,
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             } else {
                                 Icon(
                                     imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = "播放/暂停",
                                     tint = Color.White,
-                                    modifier = Modifier.size(22.dp),
+                                    modifier = Modifier.size(21.dp),
                                 )
                             }
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(2.dp))
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .bounceClick { app.player.next() },
                             contentAlignment = Alignment.Center,
@@ -403,7 +419,7 @@ fun ExpandablePlayerSheet(
                                 Icons.Rounded.SkipNext,
                                 contentDescription = "下一首",
                                 tint = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(21.dp),
                             )
                         }
                     }
@@ -919,40 +935,66 @@ fun ExpandablePlayerSheet(
                                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = Color.White, modifier = Modifier.size(28.dp))
                                 }
 
-                                // Giant Beat-Reactive Neon Play/Pause Orb
+                                // Giant Beat-Reactive Neon Play/Pause Orb with soft radial breathing aura
                                 Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .graphicsLayer {
-                                            spectrum.frame
-                                            val s = 1f + (spectrum.kickPulse * 0.055f + spectrum.bass * 0.022f) * spectrum.drive.coerceAtMost(1.3f)
-                                            scaleX = s; scaleY = s
-                                        }
-                                        .shadow(24.dp, CircleShape, ambientColor = artColors.accent, spotColor = artColors.accent)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(Color.White, artColors.accent.copy(alpha = 0.85f)),
-                                                start = Offset.Zero,
-                                                end = Offset.Infinite,
-                                            ),
-                                        )
-                                        .bounceClick(scaleDown = 0.88f) { app.player.toggle() },
+                                    modifier = Modifier.size(72.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (playerState.isBuffering) {
-                                        CircularProgressIndicator(
-                                            color = Color(0xFF120A24),
-                                            strokeWidth = 3.dp,
-                                            modifier = Modifier.size(28.dp),
+                                    Canvas(Modifier.requiredSize(116.dp)) {
+                                        spectrum.frame
+                                        val energyGlow = (spectrum.kickPulse * 0.65f + spectrum.bass * 0.45f) *
+                                            spectrum.drive.coerceAtMost(1.35f)
+                                        val rad = size.minDimension * (0.34f + energyGlow.coerceIn(0f, 1.2f) * 0.16f)
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                listOf(
+                                                    artColors.accent.copy(alpha = (0.28f + energyGlow * 0.34f).coerceIn(0f, 0.72f)),
+                                                    artColors.primary.copy(alpha = (0.10f + energyGlow * 0.16f).coerceIn(0f, 0.36f)),
+                                                    Color.Transparent,
+                                                ),
+                                                center = center,
+                                                radius = rad,
+                                            ),
+                                            radius = rad,
+                                            center = center,
+                                            blendMode = BlendMode.Plus,
                                         )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = "播放/暂停",
-                                            tint = Color(0xFF110C1D),
-                                            modifier = Modifier.size(36.dp),
-                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .graphicsLayer {
+                                                spectrum.frame
+                                                val s = 1f + (spectrum.kickPulse * 0.068f + spectrum.bass * 0.024f) *
+                                                    spectrum.drive.coerceAtMost(1.35f)
+                                                scaleX = s; scaleY = s
+                                            }
+                                            .shadow(20.dp, CircleShape, ambientColor = artColors.accent, spotColor = artColors.accent)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color.White, artColors.accent.copy(alpha = 0.85f)),
+                                                    start = Offset.Zero,
+                                                    end = Offset.Infinite,
+                                                ),
+                                            )
+                                            .bounceClick(scaleDown = 0.88f) { app.player.toggle() },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (playerState.isBuffering) {
+                                            CircularProgressIndicator(
+                                                color = Color(0xFF120A24),
+                                                strokeWidth = 3.dp,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = "播放/暂停",
+                                                tint = Color(0xFF110C1D),
+                                                modifier = Modifier.size(36.dp),
+                                            )
+                                        }
                                     }
                                 }
 

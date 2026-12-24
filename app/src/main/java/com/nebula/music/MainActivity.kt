@@ -26,6 +26,21 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        // Prefer native high refresh rate (90/120Hz) so OEM power policies don't cap visual stages to 60Hz
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val cur = display?.mode
+                val best = display?.supportedModes
+                    ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }
+                    ?.maxByOrNull { it.refreshRate }
+                if (best != null && (cur == null || best.refreshRate > cur.refreshRate)) {
+                    window.attributes = window.attributes.apply {
+                        preferredDisplayModeId = best.modeId
+                    }
+                }
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {

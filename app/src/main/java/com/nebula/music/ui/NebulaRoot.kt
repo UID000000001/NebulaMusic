@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,7 +66,6 @@ import com.nebula.music.data.model.ChorusRange
 import com.nebula.music.data.model.Playlist
 import com.nebula.music.ui.auth.LoginSheet
 import com.nebula.music.ui.fx.FluidBackground
-import com.nebula.music.ui.fx.glass
 import com.nebula.music.ui.fx.rememberSpectrumState
 import com.nebula.music.ui.fx.rememberTilt
 import com.nebula.music.ui.player.ExpandablePlayerSheet
@@ -73,6 +73,7 @@ import com.nebula.music.ui.screens.DiscoverScreen
 import com.nebula.music.ui.screens.LibraryScreen
 import com.nebula.music.ui.screens.PlaylistDetailScreen
 import com.nebula.music.ui.screens.SearchScreen
+import com.nebula.music.ui.theme.ArtColors
 import com.nebula.music.ui.theme.LocalArtColors
 import com.nebula.music.ui.theme.NebulaTheme
 import com.nebula.music.ui.theme.rememberArtColors
@@ -157,6 +158,7 @@ fun NebulaRoot(app: NebulaApp) {
                     reactive = shellReactive,
                     dim = 0.56f,
                     active = shellBgActive,
+                    bassSource = { spectrum.bass },
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -240,10 +242,10 @@ fun NebulaRoot(app: NebulaApp) {
                     )
                 }
 
-                // Floating Frosted-Glass Capsule Bottom Navigation Bar
+                // Floating Theme-Matched Frosted-Glass Capsule Bottom Navigation Bar
                 FloatingGlassNavBar(
                     currentTab = currentTab,
-                    accent = artColors.accent,
+                    artColors = artColors,
                     onSelect = { tab ->
                         activePlaylist = null
                         currentTab = tab
@@ -271,7 +273,7 @@ fun NebulaRoot(app: NebulaApp) {
                         modifier = Modifier
                             .shadow(16.dp, RoundedCornerShape(50), spotColor = artColors.accent)
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0xEB151126))
+                            .background(artColors.deep.copy(alpha = 0.92f))
                             .border(1.dp, artColors.accent.copy(alpha = 0.6f), RoundedCornerShape(50))
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -304,7 +306,7 @@ private data class NavItem(val label: String, val icon: ImageVector)
 @Composable
 private fun FloatingGlassNavBar(
     currentTab: Int,
-    accent: Color,
+    artColors: ArtColors,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -316,14 +318,32 @@ private fun FloatingGlassNavBar(
         )
     }
     val shape = RoundedCornerShape(50)
+    val midTone = lerp(artColors.deep, artColors.primary, 0.28f)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(58.dp)
-            .shadow(20.dp, shape, spotColor = accent)
+            .shadow(18.dp, shape, ambientColor = artColors.accent, spotColor = artColors.primary)
             .clip(shape)
-            .background(Color(0xDF100D1C))
-            .glass(shape, alpha = 0.08f, rim = 0.28f)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        artColors.deep.copy(alpha = 0.86f),
+                        midTone.copy(alpha = 0.78f),
+                        artColors.deep.copy(alpha = 0.88f),
+                    ),
+                ),
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.26f),
+                        artColors.accent.copy(alpha = 0.34f),
+                    ),
+                ),
+                shape = shape,
+            )
             .padding(horizontal = 6.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
@@ -338,14 +358,17 @@ private fun FloatingGlassNavBar(
                     .background(
                         if (selected) {
                             Brush.horizontalGradient(
-                                listOf(accent.copy(alpha = 0.30f), Color(0xFF7B2FF7).copy(alpha = 0.28f)),
+                                listOf(
+                                    artColors.accent.copy(alpha = 0.28f),
+                                    artColors.primary.copy(alpha = 0.34f),
+                                ),
                             )
                         } else {
                             Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                         },
                     )
                     .then(
-                        if (selected) Modifier.border(1.dp, accent.copy(alpha = 0.55f), shape) else Modifier,
+                        if (selected) Modifier.border(1.dp, artColors.accent.copy(alpha = 0.55f), shape) else Modifier,
                     )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -357,7 +380,7 @@ private fun FloatingGlassNavBar(
                 Icon(
                     imageVector = item.icon,
                     contentDescription = item.label,
-                    tint = if (selected) accent else Color.White.copy(alpha = 0.55f),
+                    tint = if (selected) artColors.accent else Color.White.copy(alpha = 0.62f),
                     modifier = Modifier.size(20.dp),
                 )
                 if (selected) {

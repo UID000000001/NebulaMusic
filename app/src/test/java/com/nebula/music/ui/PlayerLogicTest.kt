@@ -1,6 +1,8 @@
 package com.nebula.music.ui
 
 import androidx.media3.common.Player
+import com.nebula.music.audio.AudioTimelineBuffer
+import com.nebula.music.audio.InterpolatedAudioSample
 import com.nebula.music.mergeSearchHistory
 import com.nebula.music.playback.nextPlayMode
 import com.nebula.music.ui.fx.SpringPulse
@@ -89,7 +91,7 @@ class PlayerLogicTest {
 
     @Test
     fun springPulseRisesSmoothlyWithoutOneFrameSnapAndSettlesCleanly() {
-        val spring = SpringPulse(omega = 13.5f, zeta = 0.96f)
+        val spring = SpringPulse(omega = 21.0f, zeta = 0.90f)
         spring.impulse(1f)
         // Impulse injects velocity only; position must NOT teleport on frame 0
         assertEquals(0f, spring.value, 1e-6f)
@@ -105,11 +107,48 @@ class PlayerLogicTest {
                 peakStep = i
             }
         }
-        // Peak arrives smoothly around ~65–90ms (8..12 frames at 120Hz), near unit amplitude
-        assertTrue("Expected smooth multi-frame rise, peaked at frame $peakStep", peakStep in 6..14)
-        assertTrue("Expected peak near 1.0, got $peak", peak in 0.85f..1.15f)
+        // Snappy ~45–65ms rise (5..8 frames at 120Hz), near unit amplitude
+        assertTrue("Expected snappy multi-frame rise, peaked at frame $peakStep", peakStep in 4..10)
+        assertTrue("Expected peak near 1.0, got $peak", peak in 0.85f..1.20f)
         // After 1 second total, spring settles cleanly near zero
-        assertTrue("Expected spring to settle near 0, got ${spring.value}", spring.value < 0.02f)
+        assertTrue("Expected spring to settle near 0, got ${spring.value}", spring.value < 0.01f)
+    }
+
+    @Test
+    fun audioTimelineSmoothlyInterpolatesBurstyFftWritesAt120Hz() {
+        val timeline = AudioTimelineBuffer(capacity = 64, bandsSize = 8, waveSize = 16)
+        val out = InterpolatedAudioSample(bandsSize = 8, waveSize = 16)
+
+        // Simulate a 200ms ExoPlayer decode burst dumped all at once (20 FFT hops at 10ms each)
+        for (i in 1..20) {
+            val slot = timeline.acquireWriteSlot()
+            slot.timeSec = i * 0.010
+            slot.bass = i / 20f
+            slot.kickStrength = if (i == 16) 0.9f else 0f
+            slot.beatStrength = 0f
+            slot.sparkStrength = 0f
+            slot.bands.fill(i / 20f)
+            timeline.commitWrite()
+        }
+
+        // First sample locks playhead to latest - 0.085s = 0.115s (midway between frame 11 and 12!)
+        assertTrue(timeline.sample(dt = 1f / 120f, playing = true, out = out, targetLeadSec = 0.085))
+        val firstBass = out.bass
+        assertTrue("Expected interpolated start bass near 0.575, got $firstBass", firstBass in 0.50f..0.65f)
+
+        // Advance at 120Hz through the queued burst with ZERO new writes: bass must increase smoothly
+        // every single frame and the kick at frame 16 must fire exactly once!
+        var prevBass = firstBass
+        var kickFires = 0
+        var monotonicSteps = 0
+        repeat(10) {
+            assertTrue(timeline.sample(dt = 1f / 120f, playing = true, out = out, targetLeadSec = 0.085))
+            if (out.bass > prevBass) monotonicSteps++
+            if (out.kickStrength > 0f) kickFires++
+            prevBass = out.bass
+        }
+        assertTrue("Expected smooth continuous progression across 120Hz frames, got $monotonicSteps", monotonicSteps >= 8)
+        assertEquals("Kick event inside burst must fire exactly once at its timestamp", 1, kickFires)
     }
 
     @Test
